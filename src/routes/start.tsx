@@ -33,6 +33,7 @@ import {
 import Autoplay from "embla-carousel-autoplay";
 
 import { SupportChat } from "@/components/support/SupportChat";
+import { StartWalkthrough } from "@/components/start/StartWalkthrough";
 
 import { PACKS, PLANS, formatNgn, getPlanPrice } from "@/lib/billing";
 
@@ -873,6 +874,8 @@ function IntroPage({
               No coding needed. Kodarai finds businesses with great Google reviews and no website, builds a sample website for each one, and helps you sell it to the owner.
             </p>
 
+            <StartWalkthrough onContinue={onStart} />
+
             <button
               type="button"
               onClick={
@@ -1140,6 +1143,8 @@ function LeanIntro({
             No coding needed. Kodarai finds businesses with great Google reviews and no website,
             builds a sample site for each one, and helps you sell it.
           </p>
+
+          <StartWalkthrough onContinue={onStart} />
 
           <FirstClientWorkflow onStart={onStart} />
 
