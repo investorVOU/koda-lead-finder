@@ -3,10 +3,13 @@ import { createRoot } from "react-dom/client";
 import { api, setCsrf, download } from "./api";
 import "./style.css";
 import { RegionalPricing, ProspectPricing, RegionalMetrics } from "./regional";
+import { Integrations, OperationControls } from "./integrations";
+import { Contacts, BusinessContacts, ManualWhatsApp } from "./contacts";
 
 const pages = [
   "Overview",
   "Email Finder",
+  "Contacts",
   "Leads",
   "Opportunities",
   "Unified Inbox",
@@ -311,6 +314,7 @@ function App() {
           <>
             {page === "Overview" && (
               <>
+                <OperationControls act={act} />
                 <RegionalMetrics metrics={metrics} />
                 <section className="intro">
                   <div>
@@ -438,6 +442,7 @@ function App() {
               </>
             )}
             {page === "Regional Pricing" && <RegionalPricing state={state} act={act} />}
+            {page === "Contacts" && <Contacts openBusiness={setSelected} />}
             {page === "Email Finder" && (
               <EmailFinder state={state} act={act} select={setSelected} />
             )}
@@ -568,7 +573,9 @@ function App() {
                               </td>
                               <td>{l.stage}</td>
                               <td>{l.opportunity?.service ?? "Research pending"}</td>
-                              <td>{l.contact_count}</td>
+                              <td>
+                                <BusinessContacts lead={l} />
+                              </td>
                             </tr>
                           ))}
                       </tbody>
@@ -1151,6 +1158,7 @@ function LeadDetail({
           "Research",
           "Pricing & scope",
           "Contacts & eligibility",
+          "WhatsApp manual",
           "Conversation",
           "Proposals & results",
           "Notes",
@@ -1161,6 +1169,7 @@ function LeadDetail({
         ))}
       </div>
       {tab === "Pricing & scope" && <ProspectPricing lead={lead} state={state} act={act} />}
+      {tab === "WhatsApp manual" && <ManualWhatsApp lead={lead} />}
       {tab === "Research" && (
         <>
           <section className="panel">
@@ -1640,8 +1649,26 @@ function Settings({ state, act }: { state: any; act: any }) {
   const [s, setS] = useState<any>(state.settings);
   const [p, setP] = useState<any>(state.profile);
   const [confirmation, setConfirmation] = useState("");
+  const [integrations, setIntegrations] = useState(
+    !!new URLSearchParams(location.search).get("gmail_setup"),
+  );
+  if (integrations)
+    return (
+      <>
+        <div className="tabs">
+          <button onClick={() => setIntegrations(false)}>General settings</button>
+          <button className="active">Integrations</button>
+        </div>
+        <Integrations state={state} act={act} />
+      </>
+    );
   return (
     <>
+      <div className="tabs">
+        <button className="active">General settings</button>
+        <button onClick={() => setIntegrations(true)}>Integrations</button>
+      </div>
+      <OperationControls act={act} />
       <div className="two-col">
         <section className="panel">
           <h3>Developer knowledge base</h3>
@@ -1907,8 +1934,8 @@ function Settings({ state, act }: { state: any; act: any }) {
         <h3>Activate real autonomous communication</h3>
         <p>
           Complete your profile, sending domain, monitored mailbox and country policies first.
-          Server configuration must enable outbound and disable dry run. Autonomous mode sends
-          eligible messages without individual draft approval.
+          Confirm live operation with the controls above. Autonomous mode sends eligible messages
+          without individual draft approval.
         </p>
         <Field label="Type ACTIVATE ELIGIBLE OUTBOUND">
           <input

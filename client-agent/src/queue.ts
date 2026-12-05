@@ -36,7 +36,7 @@ export async function claim(db: Db, owner: string): Promise<Job | undefined> {
   return (
     await db.query<Job>(
       `UPDATE jobs SET state='running',owner=$1,lease_until=now()+interval '120 seconds',attempts=attempts+1
-    WHERE id=(SELECT id FROM jobs WHERE state='pending' AND run_at<=now() ORDER BY run_at,created_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING *`,
+    WHERE id=(SELECT id FROM jobs WHERE state='pending' AND run_at<=now() ORDER BY CASE WHEN kind IN ('event','conversation') THEN 0 WHEN kind IN ('finder','find-email','directory-discovery','validate-email') THEN 1 ELSE 2 END,run_at,created_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING *`,
       [owner],
     )
   ).rows[0];

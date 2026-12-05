@@ -1,4 +1,9 @@
-use_default_settings: true
+use_default_settings:
+  engines:
+    keep_only: [mwmbl]
+engines:
+  - name: mwmbl
+    disabled: false
 server:
   bind_address: "0.0.0.0"
   port: 8080

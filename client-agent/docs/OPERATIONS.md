@@ -15,16 +15,132 @@ interactive setup can use the schema owner connection. The configured KodarAi ch
 uses its generated restricted runtime role and the migration-only owner connection separately.
 Never grant anonymous or customer roles access.
 
-## Docker / VPS
+## Single-container Docker / Render (current deployment)
+
+The production image contains pinned SearXNG **2026.12.4-e734a72f5** (immutable digest in
+Dockerfile), Node/Fastify, the compiled React dashboard and an integrated one-lane worker.
+`tini` reaps orphan processes; `docker/start.mjs` supervises and restarts search and agent
+independently with exponential backoff. SIGTERM drains the worker and stops child process
+groups within the hosting shutdown window. Interrupted jobs recover from PostgreSQL leases;
+ambiguous provider submissions remain `uncertain` and are never blindly resent.
+
+There is **one Render web service** in `render.yaml`. No production PostgreSQL, Redis,
+separate worker, search service, Docker socket or Docker-in-Docker is started. Existing
+Supabase runtime credentials remain unchanged. Run migrations first using the migration-only
+connection (`npm run migrate` locally); the runtime role cannot apply schema changes.
+
+| Render setting | Value |
+|---|---|
+| Service | Web Service |
+| Repository branch | `feat/visitor-telegram` |
+| Runtime | Docker |
+| Root directory | `client-agent` |
+| Dockerfile path / build context | `./Dockerfile` / `.` (relative to root directory) |
+| Docker command override | Leave empty; the image starts its supervisor |
+| Health check | `/health` |
+| Instance | Free for evaluation; choose an always-running instance for uninterrupted work |
+| Disk / extra services | None; records and queues live in Supabase |
+| Port | Render supplies `PORT`; only Fastify binds `0.0.0.0:$PORT` |
+
+Required private environment: `DATABASE_URL` (restricted runtime URL), `APP_URL` (the exact
+deployed HTTPS URL), `ADMIN_PASSWORD_HASH`, `SESSION_SECRET`, `ENCRYPTION_KEY`. Preserve the
+existing encryption key. Never deploy `MIGRATION_DATABASE_URL`, database-owner passwords or
+`DASHBOARD_INITIAL_PASSWORD`. Provider credentials can be configured after login in
+**Settings → Integrations**; existing env keys remain fallback values.
+
+Set `BUNDLED_SEARXNG=true`, `INTEGRATED_WORKER=true`, `SEARXNG_CONCURRENCY=1`,
+`SEARXNG_SEARCH_TIMEOUT=8`, `OUTBOUND_ENABLED=false`, `DRY_RUN=true` initially. Bundled startup
+sets `SEARXNG_URL=http://127.0.0.1:8080`; never publish port 8080 or proxy search paths through
+Fastify. A random SearXNG secret is generated privately at startup; optionally supply a
+separate `SEARXNG_SECRET_KEY`. The existing local SearXNG secret is excluded from Git and
+Docker context. Set `BUNDLED_SEARXNG=false` to omit the search process; use an optional permitted
+external HTTPS URL in Integrations. No Docker memory limit or Node heap cap is imposed.
+
+For a local full-image check against the configured Supabase server:
+
+```powershell
+node --import tsx scripts/export-docker-env.ts
+docker build -t kodarai-client-agent .
+docker run --rm --env-file .env.docker -e APP_URL=https://YOUR-HOST -p 127.0.0.1:4310:4310 kodarai-client-agent
+```
+
+`.env.docker` is ignored, contains unquoted Docker-compatible env values and excludes migration
+credentials. Do not pass the quoted local `.env` directly to `docker --env-file`. The local
+Compose file is optional development infrastructure; its database is not used on Render.
+
+### Search engines, limits and contact extraction
+
+Default search uses the Mwmbl official anonymous API: currently 1,000 searches/month, 1/second,
+with limited regional coverage. Local defaults are 25 searches/day and 6/minute, with a
+12-hour encrypted result cache. Limits cover test searches and directory fallbacks too.
+No Google/DuckDuckGo/Brave search-result-page scraping engines are silently enabled.
+Mwmbl API [terms](https://developer.mwmbl.org/terms/) permit commercial applications within
+quota. Poor/no results are reported honestly and are never turned into invented contacts.
+
+Optional `SEARXNG_PLACES_ENABLED=true` adds the **official Google Places API** through a
+private, loopback-only authenticated backend bridge. It reuses the enabled Google Places
+integration and existing API budgets. It may consume billable Google quota; default is
+**false**, and no paid plan is enabled. Both adapters are AGPL-licensed source files shipped
+with this image. Upstream API keys never enter search-result responses.
+
+Discovery rotates country/city/industry/keyword targets. Relevant company results queue
+public contact extraction before deeper analysis. Directories are checked for labelled
+official websites or structured business entries rather than being labelled as businesses.
+Contact jobs crawl a bounded set of homepage/contact/about/company pages using the existing
+robots-aware, SSRF-protected fetcher. Footer/body, mailto/tel, JSON-LD, WhatsApp/social links
+and contact forms are normalized and stored with exact page provenance. Emails queue DNS/MX
+checks, with mailbox existence and consent explicitly unverified. No Groq dependency exists
+in discovery/contact extraction. Search failure advances the cursor and other configured
+sources remain scheduled, including bounded Overpass areas.
+
+`SEARXNG_RESULTS_PER_QUERY` (default 10, maximum 20), `CONTACT_MAX_PAGES` (default 6, maximum 8),
+search timeouts, concurrency, daily discovery/page/API budgets and caching bound resource
+use. Playwright fallback is opt-in (`CONTACT_JS_RENDERING=true`) and requires an existing
+sandbox-capable Chromium binary via `PLAYWRIGHT_EXECUTABLE_PATH`. The small default image does
+not ship Chromium. JS-only or blocked sites report the limitation; no CAPTCHA or access
+restriction is bypassed. Rendering remains single-job and all browser requests are routed
+through public-only, robots-checked fetching; third-party resources and submissions are blocked.
+
+### Render Free and health pings
+
+[Render documents](https://render.com/docs/free) suspension after 15 minutes without inbound
+traffic, cold starts, ephemeral filesystems and 750 shared free instance hours/month. Its
+Free instance has 512 MB RAM / 0.1 CPU; check current plan specifications in your dashboard.
+The scheduler and worker stop while the container is suspended. Supabase keeps data and jobs;
+recovery occurs when the process wakes. HTTP SMTP ports 25/465/587 are blocked on Render Free;
+prefer the existing Resend HTTPS integration. No uninterrupted free-tier operation is promised.
+
+At the owner's request, `SELF_HEALTHCHECK_ENABLED=true` enables a public APP_URL health GET
+every 300 seconds (configurable with `SELF_HEALTHCHECK_INTERVAL_SECONDS`). It records failures
+without logging secrets. This timer cannot run when suspended and cannot wake its own process.
+The Render blueprint enables it; local development defaults off.
+
+The repository workflow `.github/workflows/client-agent-health.yml` also schedules a GET every
+five minutes. In GitHub **Settings → Secrets and variables → Actions → Variables**, configure:
+
+- `CLIENT_AGENT_HEALTHCHECK_URL=https://YOUR-SERVICE.onrender.com/health`
+- `CLIENT_AGENT_HEALTHCHECK_ENABLED=true`
+
+No runner is allocated until both are configured. GitHub schedules run from the default
+branch only and can be delayed or dropped under load. The feature-branch commit must reach
+the default branch before scheduled runs occur. Pings are best-effort monitoring, not an
+uptime guarantee. At five-minute intervals there can be approximately 8,640 runs per 30 days.
+Private repository runners consume your account's included/billable compute; review
+[GitHub billing](https://docs.github.com/en/billing/concepts/product-billing/github-actions)
+and set a spending budget before enabling. No GitHub budget or paid plan is changed by code.
+
+### Optional standalone worker / local database
 
 ```powershell
 npm run setup
 docker compose up --build -d
-docker compose logs -f worker
+docker compose logs -f web
 ```
 
-To enable optional private SearXNG, configure only engines permitted for your use, set
-`SEARXNG_URL=http://searxng:8080` in `.env`, enable SearXNG in dashboard sources and run:
+The web container already includes private SearXNG. For local Node development, preserve your
+existing standalone SearXNG instance at `127.0.0.1:8080`, set `ALLOW_LOCAL_SEARXNG=true` and
+`SEARXNG_URL=http://127.0.0.1:8080`, and run `npm run dev`. A permitted external HTTPS instance
+is also supported. The optional Compose search profile requires its own private secret:
 
 ```powershell
 docker compose --profile search up --build -d
@@ -35,25 +151,31 @@ proxy (Caddy/Nginx) in front of the web port; set `APP_URL` to its exact HTTPS o
 `NODE_ENV=production`. The dashboard requires its owner session; provider webhooks expose
 only signature-verified ingress routes. Back up secrets separately from source code.
 
-Compose starts migration once, then web and worker independently with restart policies.
+Compose starts migration once, then the web container with its integrated worker.
+For advanced standalone workers set `INTEGRATED_WORKER=false` on the web service and run
+`npm run worker`, or enable Compose's `standalone-worker` profile. Share the same database,
+encryption/session keys and integration settings. This is optional and can incur hosting cost.
 The dashboard tab can be closed. Deploy to a continuously running server to operate with
 your personal computer switched off. Sleeping/free web hosting does not guarantee a 24/7 worker.
-
-## Render / Railway
-
-Use `client-agent` as the service root. The supplied Render blueprint describes separate web
-and worker Docker services; manually supply a persistent PostgreSQL URL and identical private
-environment to both. Run the migration image/one-off command **before** starting the services.
-In Render, use the one-off job/shell or a pre-deploy migration command supported by your plan.
-On Railway create PostgreSQL, web and worker services from the same Dockerfile; set the worker
-command to `node dist/server/worker.js`. Set APP_URL to the final HTTPS web origin on both.
-Provider credentials copied from local KodarAi are not magically available in cloud hosting.
 
 `GET /health` tests database connectivity without exposing configuration. The dashboard
 shows worker heartbeat health. `node dist/server/worker-check.js` exits nonzero without a
 recent worker heartbeat. Configure external uptime alerts separately if required.
 
 ## Sending domains and real replies
+
+Configure integrations through the dashboard. Database values override environment fallbacks
+field-by-field; an empty edit preserves a value, **Clear** suppresses fallback, and Disable
+prevents using the integration's env credentials. Secrets are AES-256-GCM encrypted with the
+existing ENCRYPTION_KEY and are never returned by APIs. Changes apply to the next request or
+job without redeploying. Preserve this key across restarts and back it up separately.
+
+Use the operating controls for Start/Pause/Resume/Research/Dry run/Live/Emergency stop.
+Research and dry run allow all research/storage/export/preparation steps; live sends require
+the exact owner confirmation, complete sender configuration, consent and channel policies.
+Emergency stop revokes activation; Resume cannot release it. Provider-accepted sends cannot
+be recalled. Operator-requested owner verification/test messages and Telegram pairing send
+only after explicit button confirmation, independently of prospect dry-run mode.
 
 Use a dedicated authenticated subdomain if appropriate. Add your provider's exact SPF and
 DKIM records; publish a DMARC policy after verifying alignment and monitoring reports.
@@ -120,9 +242,11 @@ choose an approved template through the reply API. Media references are provider
 untrusted attachments are fetched or executed. Template and media fields are available through
 `POST /api/leads/:id/reply`; the simple inbox composer currently sends plain text.
 
-For Telegram, configure bot token, operator chat ID, comma-separated authorized user IDs and
-webhook secret. Register `/api/webhooks/telegram` with Telegram's `secret_token`. Both sender
-and chat must match. Commands: `/status`, `/leads`, `/interested`, `/report`, `/pause`, `/resume`,
+For Telegram use Settings → Integrations → Telegram's guided pairing: save token, open the
+nonce-bound deep link in a private chat, Detect, explicitly confirm the displayed owner,
+then register the webhook and receive a test notification. The deployed APP_URL must use HTTPS.
+No terminal/API URL construction is necessary. Existing env IDs/secrets remain supported.
+Both sender and chat must match. Commands: `/start`, `/help`, `/status`, `/leads`, `/interested`, `/report`, `/pause`, `/resume`,
 `/costs`. Resume retains all existing outbound activation and eligibility gates. It cannot
 raise quotas or activate new sending permission. Notifications contain short business status,
 not message bodies or credentials.

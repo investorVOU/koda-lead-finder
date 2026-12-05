@@ -1,15 +1,15 @@
-﻿/**
- * Phone number service layer â€” abstracts Telnyx (rental) and SMSPool (temp).
+/**
+ * Phone number service layer — abstracts Telnyx (rental) and SMSPool (temp).
  * Server-only: uses process.env, never import from client code.
  *
  * Telnyx:  monthly rental numbers (SMS + voice), webhook-delivered inbound
  * SMSPool: cheap one-time temp numbers (OTP/verification), polling-delivered
  */
 
-const TELNYX_BASE = "https://api.telnyx.com/v2";
+const TELNYX_BASE  = "https://api.telnyx.com/v2";
 const SMSPOOL_BASE = "https://api.smspool.net";
 
-// â”€â”€ Auth helpers â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── Auth helpers ──────────────────────────────────────────────────────────────
 
 function telnyxHeaders(): Record<string, string> {
   const key = process.env.TELNYX_API_KEY;
@@ -27,7 +27,7 @@ export function smsPoolKey(): string {
   return key;
 }
 
-// â”€â”€ Types â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── Types ─────────────────────────────────────────────────────────────────────
 
 export interface TelnyxAvailableNumber {
   phoneNumber: string;
@@ -38,7 +38,7 @@ export interface TelnyxAvailableNumber {
 }
 
 export interface TelnyxPurchasedNumber {
-  /** Telnyx UUID â€” store as provider_sid */
+  /** Telnyx UUID — store as provider_sid */
   id: string;
   phoneNumber: string;
   status: string;
@@ -72,9 +72,7 @@ export interface SMSPoolRentalTier {
 }
 
 function normalizeSmsPoolCountry(value: unknown): string {
-  const raw = String(value ?? "")
-    .trim()
-    .toUpperCase();
+  const raw = String(value ?? "").trim().toUpperCase();
   const cleaned = raw.replace(/[^A-Z0-9]/g, "");
   if (!cleaned) return "";
   if (cleaned === "USA" || cleaned === "UNITEDSTATES") return "US";
@@ -89,10 +87,7 @@ function parseSmsPoolRentalPricing(value: unknown): Record<string, number> {
       const parsed = JSON.parse(value) as Record<string, unknown>;
       if (parsed && typeof parsed === "object") {
         return Object.fromEntries(
-          Object.entries(parsed).map(([key, pricingValue]) => [
-            String(key),
-            Number(pricingValue ?? 0),
-          ]),
+          Object.entries(parsed).map(([key, pricingValue]) => [String(key), Number(pricingValue ?? 0)]),
         );
       }
     } catch {
@@ -103,10 +98,7 @@ function parseSmsPoolRentalPricing(value: unknown): Record<string, number> {
 
   if (typeof value === "object") {
     return Object.fromEntries(
-      Object.entries(value as Record<string, unknown>).map(([key, pricingValue]) => [
-        String(key),
-        Number(pricingValue ?? 0),
-      ]),
+      Object.entries(value as Record<string, unknown>).map(([key, pricingValue]) => [String(key), Number(pricingValue ?? 0)]),
     );
   }
 
@@ -147,8 +139,7 @@ function smsPoolUnsupportedRentalDetails({
     service,
     operation,
     responseMessage: responseBody && responseBody.trim() ? responseBody.trim().slice(0, 2000) : "",
-    message:
-      "SMSPool does not currently expose a public 1â€“30 day rental tier API. Supported product is temporary OTP numbers via /purchase/sms; monthly rentals remain on Telnyx.",
+    message: "SMSPool does not currently expose a public 1–30 day rental tier API. Supported product is temporary OTP numbers via /purchase/sms; monthly rentals remain on Telnyx.",
   };
 }
 
@@ -161,10 +152,11 @@ function smsPoolUnsupportedRentalError(input: {
   responseBody?: string;
 }): Error {
   const details = smsPoolUnsupportedRentalDetails(input);
+  console.warn("[smspool] unsupported rental product requested", details);
   return new Error(details.message);
 }
 
-// â”€â”€ TELNYX: Search â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── TELNYX: Search ────────────────────────────────────────────────────────────
 
 export async function searchTelnyxNumbers(
   countryCode: string,
@@ -172,16 +164,14 @@ export async function searchTelnyxNumbers(
 ): Promise<TelnyxAvailableNumber[]> {
   const params = new URLSearchParams({
     "filter[country_code]": countryCode,
-    "filter[limit]": "10",
-    // Do NOT filter by phone_number_type â€” "local" only exists in US/CA.
+    "filter[limit]":        "10",
+    // Do NOT filter by phone_number_type — "local" only exists in US/CA.
     // European numbers are "national", APAC are "mobile", etc.
     // Telnyx will return whatever is available for the country.
   });
-  // Telnyx documents this as the singular deep-object field
-  // `filter[features]`. We currently search for one required capability.
-  const requiredFeature = capabilities[0];
-  if (requiredFeature) {
-    params.set("filter[features]", requiredFeature);
+  // filter[features] accepts an array of capability strings: sms, mms, voice, fax, etc.
+  for (const cap of capabilities) {
+    params.append("filter[features][]", cap);
   }
 
   const res = await fetch(`${TELNYX_BASE}/available_phone_numbers?${params}`, {
@@ -189,11 +179,11 @@ export async function searchTelnyxNumbers(
   });
 
   if (!res.ok) {
-    const err = (await res.json().catch(() => ({}))) as { errors?: Array<{ detail?: string }> };
+    const err = await res.json().catch(() => ({})) as { errors?: Array<{ detail?: string }> };
     throw new Error(err?.errors?.[0]?.detail ?? `Telnyx search failed (${res.status})`);
   }
 
-  const json = (await res.json()) as {
+  const json = await res.json() as {
     data: Array<{
       phone_number: string;
       region_information?: Array<{ region_type: string; region_name: string }>;
@@ -211,9 +201,11 @@ export async function searchTelnyxNumbers(
   }));
 }
 
-// â”€â”€ TELNYX: Purchase â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── TELNYX: Purchase ──────────────────────────────────────────────────────────
 
-export async function purchaseTelnyxNumber(phoneNumber: string): Promise<TelnyxPurchasedNumber> {
+export async function purchaseTelnyxNumber(
+  phoneNumber: string,
+): Promise<TelnyxPurchasedNumber> {
   const profileId = process.env.TELNYX_MESSAGING_PROFILE_ID;
   const body: Record<string, string> = { phone_number: phoneNumber };
   if (profileId) body.messaging_profile_id = profileId;
@@ -225,11 +217,11 @@ export async function purchaseTelnyxNumber(phoneNumber: string): Promise<TelnyxP
   });
 
   if (!res.ok) {
-    const err = (await res.json().catch(() => ({}))) as { errors?: Array<{ detail?: string }> };
+    const err = await res.json().catch(() => ({})) as { errors?: Array<{ detail?: string }> };
     throw new Error(err?.errors?.[0]?.detail ?? `Telnyx purchase failed (${res.status})`);
   }
 
-  const json = (await res.json()) as {
+  const json = await res.json() as {
     data: { id: string; phone_number: string; status: string };
   };
 
@@ -240,7 +232,7 @@ export async function purchaseTelnyxNumber(phoneNumber: string): Promise<TelnyxP
   };
 }
 
-// â”€â”€ TELNYX: Release â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── TELNYX: Release ───────────────────────────────────────────────────────────
 
 export async function releaseTelnyxNumber(telnyxNumberId: string): Promise<void> {
   const res = await fetch(`${TELNYX_BASE}/phone_numbers/${telnyxNumberId}`, {
@@ -250,29 +242,29 @@ export async function releaseTelnyxNumber(telnyxNumberId: string): Promise<void>
 
   // 404 = already removed, treat as success
   if (!res.ok && res.status !== 404) {
-    const err = (await res.json().catch(() => ({}))) as { errors?: Array<{ detail?: string }> };
+    const err = await res.json().catch(() => ({})) as { errors?: Array<{ detail?: string }> };
     throw new Error(err?.errors?.[0]?.detail ?? `Telnyx release failed (${res.status})`);
   }
 }
 
-// â”€â”€ TELNYX: Pricing â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── TELNYX: Pricing ───────────────────────────────────────────────────────────
 
 export async function getTelnyxPricing(countryCode: string): Promise<number> {
   try {
     const numbers = await searchTelnyxNumbers(countryCode);
-    return numbers[0]?.monthlyCostUsd ?? 1.0;
+    return numbers[0]?.monthlyCostUsd ?? 1.00;
   } catch {
-    return 1.0;
+    return 1.00;
   }
 }
 
-// â”€â”€ SMSPOOL: Request temp number â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── SMSPOOL: Request temp number ──────────────────────────────────────────────
 
 export async function requestSMSPoolNumber(
   country: string,
   service: string = "any",
 ): Promise<SMSPoolNumber> {
-  // Build params â€” omit "service" when the user chose "any" (cheapest available).
+  // Build params — omit "service" when the user chose "any" (cheapest available).
   // SMSPool does NOT accept "any" as a valid service ID; omitting the param means
   // "give me the cheapest number available in this country."
   const params = new URLSearchParams({ key: smsPoolKey(), country });
@@ -287,35 +279,32 @@ export async function requestSMSPoolNumber(
     throw new Error(`SMSPool request failed (${res.status})`);
   }
 
-  const json = (await res.json()) as {
+  const json = await res.json() as {
     success?: number;
     error?: number;
     message?: string;
     order_id?: string | number; // SMSPool uses order_id (not orderId)
-    number?: string; // phone number field is "number" (not phonenumber)
+    number?: string;            // phone number field is "number" (not phonenumber)
     country?: string;
     service?: string;
     expires_in?: number;
   };
 
   if (json.error || json.success === 0) {
-    throw new Error(
-      json.message ??
-        "SMSPool number request failed â€” check balance or country/service availability",
-    );
+    throw new Error(json.message ?? "SMSPool number request failed — check balance or country/service availability");
   }
 
-  const orderId = String(json.order_id ?? "");
+  const orderId     = String(json.order_id ?? "");
   const phoneNumber = json.number ?? "";
 
   if (!orderId || !phoneNumber) {
-    throw new Error("SMSPool returned invalid response â€” missing order_id or number");
+    throw new Error("SMSPool returned invalid response — missing order_id or number");
   }
 
   return { orderId, phoneNumber };
 }
 
-// â”€â”€ SMSPOOL: Poll inbox â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── SMSPOOL: Poll inbox ───────────────────────────────────────────────────────
 
 /**
  * Poll once. Returns the SMS text if received, null if still waiting.
@@ -323,7 +312,7 @@ export async function requestSMSPoolNumber(
  */
 export async function pollSMSPoolInbox(orderId: string): Promise<string | null> {
   const params = new URLSearchParams({
-    key: smsPoolKey(),
+    key:     smsPoolKey(),
     orderid: orderId,
   });
 
@@ -331,12 +320,12 @@ export async function pollSMSPoolInbox(orderId: string): Promise<string | null> 
     const res = await fetch(`${SMSPOOL_BASE}/sms/check?${params}`);
     if (!res.ok) return null;
 
-    const json = (await res.json()) as {
-      sms?: string;
+    const json = await res.json() as {
+      sms?:      string;
       full_sms?: string;
       // status is numeric: 1=waiting, 2=received/completed, 3=expired/cancelled
-      status?: number | string;
-      code?: string;
+      status?:   number | string;
+      code?:     string;
     };
 
     // Most reliable signal: SMS text present in response
@@ -349,7 +338,7 @@ export async function pollSMSPoolInbox(orderId: string): Promise<string | null> 
   }
 }
 
-// â”€â”€ SMSPOOL: Pricing â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── SMSPOOL: Pricing ──────────────────────────────────────────────────────────
 
 export async function getSMSPoolPrice(country: string, service: string = "any"): Promise<number> {
   const cleanCountry = String(country ?? "").trim();
@@ -374,7 +363,7 @@ export async function getSMSPoolPrice(country: string, service: string = "any"):
         continue;
       }
 
-      const json = (await res.json()) as Record<string, unknown>;
+      const json = await res.json() as Record<string, unknown>;
       const candidates = [
         json.price,
         json.amount,
@@ -389,21 +378,13 @@ export async function getSMSPoolPrice(country: string, service: string = "any"):
 
       const priceValue = candidates.find((value) => {
         if (value === null || value === undefined || value === "") return false;
-        const raw =
-          typeof value === "object"
-            ? ((value as Record<string, unknown>).price ??
-              (value as Record<string, unknown>).amount ??
-              (value as Record<string, unknown>).cost)
-            : value;
+        const raw = typeof value === "object" ? ((value as Record<string, unknown>).price ?? (value as Record<string, unknown>).amount ?? (value as Record<string, unknown>).cost) : value;
         return raw !== null && raw !== undefined && raw !== "";
       });
 
       const normalized = Number(
         typeof priceValue === "object"
-          ? ((priceValue as Record<string, unknown>).price ??
-              (priceValue as Record<string, unknown>).amount ??
-              (priceValue as Record<string, unknown>).cost ??
-              0)
+          ? ((priceValue as Record<string, unknown>).price ?? (priceValue as Record<string, unknown>).amount ?? (priceValue as Record<string, unknown>).cost ?? 0)
           : priceValue,
       );
 
@@ -423,7 +404,7 @@ export async function getSMSPoolPricing(): Promise<Record<string, number>> {
     const res = await fetch(`${SMSPOOL_BASE}/country/prices?${params}`);
     if (!res.ok) return {};
 
-    const json = (await res.json()) as Array<{
+    const json = await res.json() as Array<{
       country?: string;
       name?: string;
       price?: string | number;
@@ -442,7 +423,7 @@ export async function getSMSPoolPricing(): Promise<Record<string, number>> {
   }
 }
 
-// â”€â”€ SMSPOOL: Country + service lists â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── SMSPOOL: Country + service lists ─────────────────────────────────────────
 
 export async function getSMSPoolCountries(): Promise<Array<{ id: string; name: string }>> {
   try {
@@ -450,21 +431,13 @@ export async function getSMSPoolCountries(): Promise<Array<{ id: string; name: s
     const res = await fetch(`${SMSPOOL_BASE}/country/retrieve_all?${params}`);
     if (!res.ok) return SMSPOOL_COMMON_COUNTRIES;
 
-    const json = (await res.json()) as Array<{
-      ID?: string;
-      name?: string;
-      short_name?: string;
-      id?: string | number;
-      shortName?: string;
-    }>;
+    const json = await res.json() as Array<{ ID?: string; name?: string; short_name?: string; id?: string | number; shortName?: string }>; 
     if (!Array.isArray(json)) return SMSPOOL_COMMON_COUNTRIES;
 
-    return json
-      .map((c) => ({
-        id: String(c.short_name ?? c.shortName ?? c.ID ?? c.id ?? ""),
-        name: String(c.name ?? c.short_name ?? c.shortName ?? c.ID ?? ""),
-      }))
-      .filter((c) => c.id);
+    return json.map((c) => ({
+      id: String(c.short_name ?? c.shortName ?? c.ID ?? c.id ?? ""),
+      name: String(c.name ?? c.short_name ?? c.shortName ?? c.ID ?? ""),
+    })).filter((c) => c.id);
   } catch {
     return SMSPOOL_COMMON_COUNTRIES;
   }
@@ -476,25 +449,21 @@ export async function getSMSPoolServices(): Promise<SMSPoolService[]> {
     const res = await fetch(`${SMSPOOL_BASE}/service/retrieve_all?${params}`);
     if (!res.ok) return SMSPOOL_COMMON_SERVICES;
 
-    const json = (await res.json()) as Array<{
-      ID?: string | number;
-      name?: string;
-      id?: string | number;
-    }>;
+    const json = await res.json() as Array<{ ID?: string | number; name?: string; id?: string | number }>;
     if (!Array.isArray(json)) return SMSPOOL_COMMON_SERVICES;
 
-    return json
-      .map((s) => ({
-        id: String(s.ID ?? s.id ?? s.name ?? ""),
-        name: String(s.name ?? s.ID ?? s.id ?? ""),
-      }))
-      .filter((s) => s.id);
+    return json.map((s) => ({
+      id: String(s.ID ?? s.id ?? s.name ?? ""),
+      name: String(s.name ?? s.ID ?? s.id ?? ""),
+    })).filter((s) => s.id);
   } catch {
     return SMSPOOL_COMMON_SERVICES;
   }
 }
 
-export async function getSMSPoolRentals(type: 0 | 1 = 0): Promise<SMSPoolRentalTier[]> {
+export async function getSMSPoolRentals(
+  type: 0 | 1 = 0
+): Promise<SMSPoolRentalTier[]> {
   const endpoint = `${SMSPOOL_BASE}/rental/retrieve_all`;
 
   const body = new FormData();
@@ -529,24 +498,51 @@ export async function getSMSPoolRentals(type: 0 | 1 = 0): Promise<SMSPoolRentalT
   } | null = null;
 
   try {
-    json = rawText ? JSON.parse(rawText) : null;
+    json = rawText
+      ? JSON.parse(rawText)
+      : null;
   } catch {
     json = null;
   }
 
+  console.info("[smspool] getSMSPoolRentals", {
+    status: response.status,
+    success: json?.success,
+    message: json?.message,
+    count:
+      Array.isArray(json?.data)
+        ? json.data.length
+        : 0,
+  });
+
   if (!response.ok) {
-    throw new Error(json?.message ?? `SMSPool rental retrieval failed (${response.status})`);
+    throw new Error(
+      json?.message ??
+        `SMSPool rental retrieval failed with HTTP ${response.status}`
+    );
   }
 
-  if (!json || json.success !== 1 || !Array.isArray(json.data)) {
-    throw new Error(json?.message ?? "SMSPool did not return any rental products.");
+  if (
+    !json ||
+    json.success !== 1 ||
+    !Array.isArray(json.data)
+  ) {
+    throw new Error(
+      json?.message ??
+        "SMSPool did not return any rental products."
+    );
   }
 
   return json.data
     .map((item) => {
       const pricing: Record<string, number> = {};
 
-      for (const [days, rawPrice] of Object.entries(item.pricing ?? {})) {
+      for (const [
+        days,
+        rawPrice,
+      ] of Object.entries(
+        item.pricing ?? {}
+      )) {
         const price = Number(rawPrice);
 
         if (Number.isFinite(price)) {
@@ -555,32 +551,75 @@ export async function getSMSPoolRentals(type: 0 | 1 = 0): Promise<SMSPoolRentalT
       }
 
       return {
-        rentalId: String(item.ID ?? ""),
-        name: item.name ?? "",
-        country: item.name ?? "",
-        tag: item.tag ?? item.name ?? "",
-        region: item.region ?? "",
-        type,
+        rentalId: String(
+          item.ID ?? ""
+        ),
+
+        name:
+          item.name ?? "",
+
+        country:
+          item.name ?? "",
+
+        tag:
+          item.tag ??
+          item.name ??
+          "",
+
+        region:
+          item.region ??
+          "",
+
         pricing,
-        priority: item.priority ?? 0,
-        pool: item.pool ?? null,
-        singleService: item.single_service ?? null,
-        singleServiceExtend: item.single_service_extend ?? null,
-        isRefundable: item.is_refundable === 1,
-        refundWithin: item.refund_within ?? 0,
-        refundMinDays: item.refund_min_days ?? 0,
+
+        priority:
+          item.priority ??
+          0,
+
+        pool:
+          item.pool ??
+          null,
+
+        singleService:
+          item.single_service ??
+          null,
+
+        singleServiceExtend:
+          item.single_service_extend ??
+          null,
+
+        isRefundable:
+          item.is_refundable === 1,
+
+        refundWithin:
+          item.refund_within ??
+          0,
+
+        refundMinDays:
+          item.refund_min_days ??
+          0,
       };
     })
-    .filter((item) => item.rentalId && Object.keys(item.pricing).length > 0) as SMSPoolRentalTier[];
+    .filter(
+      (rental) =>
+        rental.rentalId &&
+        Object.keys(
+          rental.pricing
+        ).length > 0
+    ) as SMSPoolRentalTier[];
 }
 
-// â”€â”€ Shared utilities (re-exported from sms-utils for server callers) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── Shared utilities (re-exported from sms-utils for server callers) ──────────
 
 export { extractOTP, detectService } from "@/lib/sms-utils";
 
-// â”€â”€ TELNYX: Send outbound SMS â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── TELNYX: Send outbound SMS ─────────────────────────────────────────────────
 
-export async function sendTelnyxSMS(from: string, to: string, text: string): Promise<string> {
+export async function sendTelnyxSMS(
+  from: string,
+  to: string,
+  text: string,
+): Promise<string> {
   const profileId = process.env.TELNYX_MESSAGING_PROFILE_ID;
   const res = await fetch(`${TELNYX_BASE}/messages`, {
     method: "POST",
@@ -593,14 +632,14 @@ export async function sendTelnyxSMS(from: string, to: string, text: string): Pro
     }),
   });
   if (!res.ok) {
-    const err = (await res.json().catch(() => ({}))) as { errors?: Array<{ detail?: string }> };
+    const err = await res.json().catch(() => ({})) as { errors?: Array<{ detail?: string }> };
     throw new Error(err?.errors?.[0]?.detail ?? `Telnyx send SMS failed (${res.status})`);
   }
-  const json = (await res.json()) as { data: { id: string } };
+  const json = await res.json() as { data: { id: string } };
   return json.data.id;
 }
 
-// â”€â”€ TELNYX: Configure call forwarding on a number â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── TELNYX: Configure call forwarding on a number ─────────────────────────────
 
 export async function configureTelnyxCallForward(
   telnyxNumberId: string,
@@ -617,50 +656,48 @@ export async function configureTelnyxCallForward(
       call_forward_enable: !!forwardTo,
     }),
   });
-  // Ignore 404 / 422 â€” number may not be a Call Control number
+  // Ignore 404 / 422 — number may not be a Call Control number
   if (!res.ok && res.status !== 404 && res.status !== 422) {
-    const err = (await res.json().catch(() => ({}))) as { errors?: Array<{ detail?: string }> };
-    throw new Error(
-      err?.errors?.[0]?.detail ?? `Telnyx call forward config failed (${res.status})`,
-    );
+    const err = await res.json().catch(() => ({})) as { errors?: Array<{ detail?: string }> };
+    throw new Error(err?.errors?.[0]?.detail ?? `Telnyx call forward config failed (${res.status})`);
   }
 }
 
-// â”€â”€ SMSPOOL: Account balance â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── SMSPOOL: Account balance ──────────────────────────────────────────────────
 
 export async function getSMSPoolBalance(): Promise<number> {
   try {
     const params = new URLSearchParams({ key: smsPoolKey() });
     const res = await fetch(`${SMSPOOL_BASE}/account/balance?${params}`);
     if (!res.ok) return 0;
-    const json = (await res.json()) as { balance?: string | number };
+    const json = await res.json() as { balance?: string | number };
     return parseFloat(String(json.balance ?? "0"));
   } catch {
     return 0;
   }
 }
 
-// â”€â”€ SMSPOOL: Cancel active order â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── SMSPOOL: Cancel active order ──────────────────────────────────────────────
 
 export async function cancelSMSPoolOrder(orderId: string): Promise<void> {
   const params = new URLSearchParams({ key: smsPoolKey(), orderid: orderId });
   const res = await fetch(`${SMSPOOL_BASE}/sms/cancel?${params}`);
   if (!res.ok) throw new Error(`SMSPool cancel failed (${res.status})`);
-  const json = (await res.json()) as { success?: number; message?: string };
+  const json = await res.json() as { success?: number; message?: string };
   if (json.success !== 1) throw new Error(json.message ?? "SMSPool cancel failed");
 }
 
-// â”€â”€ SMSPOOL: Resend SMS request â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── SMSPOOL: Resend SMS request ───────────────────────────────────────────────
 
 export async function resendSMSPoolSMS(orderId: string): Promise<void> {
   const params = new URLSearchParams({ key: smsPoolKey(), orderid: orderId });
   const res = await fetch(`${SMSPOOL_BASE}/sms/resend?${params}`);
   if (!res.ok) throw new Error(`SMSPool resend failed (${res.status})`);
-  const json = (await res.json()) as { success?: number; message?: string };
+  const json = await res.json() as { success?: number; message?: string };
   if (json.success !== 1) throw new Error(json.message ?? "SMSPool resend failed");
 }
 
-// â”€â”€ SMSPOOL: Order history â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── SMSPOOL: Order history ────────────────────────────────────────────────────
 
 export interface SMSPoolOrder {
   order_id: string;
@@ -684,7 +721,7 @@ export async function getSMSPoolOrderHistory(): Promise<SMSPoolOrder[]> {
   }
 }
 
-// â”€â”€ SMSPOOL: Purchase rental number (1-30 day) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── SMSPOOL: Purchase rental number (1-30 day) ────────────────────────────────
 
 export interface SMSPoolRentalNumber {
   orderId: string;
@@ -712,7 +749,7 @@ export async function purchaseSMSPoolRental(
     body,
   });
 
-  const json = (await res.json().catch(() => null)) as {
+  const json = await res.json().catch(() => null) as {
     success?: number;
     message?: string;
     order_id?: string | number;
@@ -733,13 +770,9 @@ export async function purchaseSMSPoolRental(
     throw new Error(json?.message ?? `SMSPool rental purchase failed (${res.status})`);
   }
 
-  const orderId = String(
-    json.rental_code ?? json.rentalCode ?? json.order_id ?? json.orderId ?? json.id ?? "",
-  );
+  const orderId = String(json.rental_code ?? json.rentalCode ?? json.order_id ?? json.orderId ?? json.id ?? "");
   const phoneNumber = String(json.number ?? json.phone_number ?? json.phonenumber ?? "");
-  const expiresIn = Number(
-    json.expires_in ?? json.expiresIn ?? json.expires_at ?? json.expiresAt ?? days * 24 * 60 * 60,
-  );
+  const expiresIn = Number(json.expires_in ?? json.expiresIn ?? json.expires_at ?? json.expiresAt ?? days * 24 * 60 * 60);
 
   if (!orderId || !phoneNumber) {
     throw new Error("SMSPool rental purchase response is missing required rental details");
@@ -766,7 +799,7 @@ export async function purchaseSMSPoolRentalNumber(
     try {
       const res = await fetch(url);
       if (!res.ok) continue;
-      const json = (await res.json()) as {
+      const json = await res.json() as {
         success?: number;
         error?: number;
         message?: string;
@@ -780,9 +813,7 @@ export async function purchaseSMSPoolRentalNumber(
       };
 
       if (json.error || json.success === 0) {
-        throw new Error(
-          json.message ?? "SMSPool rental failed â€” check country/service availability",
-        );
+        throw new Error(json.message ?? "SMSPool rental failed — check country/service availability");
       }
 
       const orderId = String(json.order_id ?? json.orderId ?? "");
@@ -795,10 +826,10 @@ export async function purchaseSMSPoolRentalNumber(
     }
   }
 
-  throw new Error("SMSPool rental purchase failed â€” no valid response from the provider");
+  throw new Error("SMSPool rental purchase failed — no valid response from the provider");
 }
 
-// â”€â”€ Fallback lists â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── Fallback lists ────────────────────────────────────────────────────────────
 
 const SMSPOOL_COMMON_COUNTRIES = [
   { id: "US", name: "United States" },

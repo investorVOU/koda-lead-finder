@@ -30,10 +30,10 @@ export function providerStatus(c: Config, s: Settings) {
     googlePlaces: !!e.GOOGLE_PLACES_API_KEY,
     braveSearch: !!e.BRAVE_SEARCH_API_KEY,
     pagespeed: !!e.PAGESPEED_API_KEY,
-    resend: !!(e.RESEND_API_KEY && e.RESEND_WEBHOOK_SECRET),
+    resend: !!e.RESEND_API_KEY,
     gmail: !!(e.GMAIL_CLIENT_ID && e.GMAIL_CLIENT_SECRET && e.GMAIL_REFRESH_TOKEN),
-    smtp: !!(e.SMTP_HOST && e.SMTP_USER && e.SMTP_PASSWORD && e.INBOUND_WEBHOOK_SECRET),
-    brevo: !!(e.BREVO_API_KEY && e.INBOUND_WEBHOOK_SECRET),
+    smtp: !!(e.SMTP_HOST && e.SMTP_USER && e.SMTP_PASSWORD),
+    brevo: !!e.BREVO_API_KEY,
     searxng: !!e.SEARXNG_URL,
     whatsapp: !!(
       e.WHATSAPP_ACCESS_TOKEN &&
@@ -157,6 +157,7 @@ export async function sendEmail(c: Config, s: Settings, m: Envelope): Promise<Re
     host: e.SMTP_HOST,
     port: Number(e.SMTP_PORT ?? 465),
     secure: e.SMTP_SECURE !== "false",
+    requireTLS: e.SMTP_SECURE === "false",
     auth: { user: e.SMTP_USER, pass: e.SMTP_PASSWORD },
     connectionTimeout: 10000,
     greetingTimeout: 10000,

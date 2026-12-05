@@ -90,6 +90,7 @@ export async function receive(db: Database, c: Config, raw: unknown) {
     )
       await suppressBusiness(tx, c, contact.business_id, "Recipient declined or opted out");
     await enqueue(tx, "conversation", { messageId: id }, `conversation:${id}`);
+    await enqueue(tx, "notify", { type: input.channel === "email" ? "email_reply" : "whatsapp_reply", text: `Incoming ${input.channel} reply received. Open the private inbox to review.`, key: `incoming:${id}` }, `notify:incoming:${id}`);
     await activity(
       tx,
       "conversation",
@@ -137,7 +138,7 @@ export async function conversation(db: Database, c: Config, s: Settings, message
     await enqueue(
       db,
       "notify",
-      { text: `Human review needed: ${lead.name} (${decision.classification}).` },
+      { type: "agent_error", text: `Human review needed: ${lead.name} (${decision.classification}).` },
       `notify:human:${m.id}`,
     );
     return;
@@ -152,6 +153,7 @@ export async function conversation(db: Database, c: Config, s: Settings, message
       db,
       "notify",
       {
+        type: decision.classification === "meeting" ? "meeting" : decision.classification === "pricing" ? "proposal_request" : "interested",
         text: `${lead.name}: ${decision.classification}. Open the private inbox to review the conversation.`,
       },
       `notify:reply:${m.id}`,
@@ -395,4 +397,5 @@ export async function pollGmail(db: Database, c: Config) {
       inReplyTo: headers["in-reply-to"],
     });
   }
+  await db.query("INSERT INTO cursors(key,value) VALUES('gmail-last-success',$1) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value", [JSON.stringify({ at: new Date().toISOString() })]);
 }

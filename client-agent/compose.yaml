@@ -33,6 +33,7 @@ services:
       migrate: { condition: service_completed_successfully }
     restart: unless-stopped
   worker:
+    profiles: ["standalone-worker"]
     build: .
     env_file: .env
     environment:
@@ -48,10 +49,11 @@ services:
       migrate: { condition: service_completed_successfully }
     restart: unless-stopped
   searxng:
-    image: searxng/searxng:latest
+    image: searxng/searxng@sha256:a20a461d9fc6b6ac3715291d8aa2b180ba0ce479a0663cbe068a5ee95e77f7b9
     profiles: ["search"]
+    ports: ["127.0.0.1:8080:8080"]
     environment:
-      SEARXNG_SECRET: ${SESSION_SECRET}
+      SEARXNG_SECRET: ${SEARXNG_SECRET_KEY:?Set a separate private SEARXNG_SECRET_KEY for standalone search}
     volumes: ["./config/searxng.yml:/etc/searxng/settings.yml:ro"]
     restart: unless-stopped
 volumes:

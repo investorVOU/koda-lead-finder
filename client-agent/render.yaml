@@ -9,32 +9,20 @@ services:
     envVars:
       - { key: NODE_ENV, value: production }
       - { key: HOST, value: 0.0.0.0 }
+      - { key: BUNDLED_SEARXNG, value: "true" }
+      - { key: INTEGRATED_WORKER, value: "true" }
+      - { key: SELF_HEALTHCHECK_ENABLED, value: "true" }
+      - { key: SELF_HEALTHCHECK_INTERVAL_SECONDS, value: "300" }
+      - { key: SEARXNG_CONCURRENCY, value: "1" }
+      - { key: SEARXNG_SEARCH_TIMEOUT, value: "8" }
+      - { key: SEARXNG_PLACES_ENABLED, value: "false" }
       - { key: DATABASE_URL, sync: false }
       - { key: APP_URL, sync: false }
       - { key: ADMIN_PASSWORD_HASH, sync: false }
       - { key: SESSION_SECRET, sync: false }
       - { key: ENCRYPTION_KEY, sync: false }
-      - { key: GROQ_API_KEY, sync: false }
       - { key: AI_PROVIDER, value: groq }
       - { key: OUTBOUND_ENABLED, value: "false" }
       - { key: DRY_RUN, value: "true" }
-  - type: worker
-    name: kodarai-private-agent-worker
-    rootDir: client-agent
-    runtime: docker
-    dockerfilePath: ./Dockerfile
-    dockerContext: .
-    dockerCommand: node dist/server/worker.js
-    envVars:
-      - { key: NODE_ENV, value: production }
-      - { key: DATABASE_URL, sync: false }
-      - { key: APP_URL, sync: false }
-      - { key: ADMIN_PASSWORD_HASH, sync: false }
-      - { key: SESSION_SECRET, sync: false }
-      - { key: ENCRYPTION_KEY, sync: false }
-      - { key: GROQ_API_KEY, sync: false }
-      - { key: AI_PROVIDER, value: groq }
-      - { key: OUTBOUND_ENABLED, value: "false" }
-      - { key: DRY_RUN, value: "true" }
-# Set root directory to client-agent when deploying from the parent repository.
-# Supply the same provider environment to both services. Run migrate.js once before start.
+# Exactly one service; no production PostgreSQL, Redis, separate worker or search subscription.
+# Apply private-schema SQL with npm run migrate before first start. Credentials can then be saved in Settings → Integrations.

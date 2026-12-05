@@ -9,21 +9,19 @@ import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { NUMBER_COUNTRIES } from "@/lib/numbers";
-import { calculateCustomerPrice } from "@/lib/pricing";
+import { applyMarkup } from "@/lib/numbers.functions";
 import { getSMSPoolRentals, purchaseSMSPoolRental, smsPoolKey } from "@/lib/services/phone-numbers";
 
-// â”€â”€ Outbound SMS (Telnyx only) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── Outbound SMS (Telnyx only) ────────────────────────────────────────────────
 
 export const sendOutboundSMS = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((d) =>
-    z
-      .object({
-        numberId: z.string().uuid(),
-        to: z.string().min(7),
-        body: z.string().min(1).max(1600),
-      })
-      .parse(d),
+    z.object({
+      numberId: z.string().uuid(),
+      to:       z.string().min(7),
+      body:     z.string().min(1).max(1600),
+    }).parse(d),
   )
   .handler(async ({ data, context }) => {
     const { userId } = context;
@@ -38,26 +36,23 @@ export const sendOutboundSMS = createServerFn({ method: "POST" })
     if (!num || num.status !== "active")
       return { error: true, message: "Number not found or not active" } as const;
     if (num.provider !== "telnyx")
-      return {
-        error: true,
-        message: "Outbound SMS is only available on Telnyx rental numbers",
-      } as const;
+      return { error: true, message: "Outbound SMS is only available on Telnyx rental numbers" } as const;
 
     try {
       const { sendTelnyxSMS } = await import("@/lib/services/phone-numbers");
       const msgId = await sendTelnyxSMS(num.phone_number, data.to, data.body);
 
       await supabaseAdmin.from("sms_messages").insert({
-        number_id: data.numberId,
-        user_id: userId,
-        provider: "telnyx",
+        number_id:    data.numberId,
+        user_id:      userId,
+        provider:     "telnyx",
         provider_sid: msgId,
-        twilio_sid: null,
-        direction: "outbound",
-        from_number: num.phone_number,
-        to_number: data.to,
-        body: data.body,
-        status: "sent",
+        twilio_sid:   null,
+        direction:    "outbound",
+        from_number:  num.phone_number,
+        to_number:    data.to,
+        body:         data.body,
+        status:       "sent",
       });
 
       return { success: true, messageId: msgId } as const;
@@ -66,17 +61,15 @@ export const sendOutboundSMS = createServerFn({ method: "POST" })
     }
   });
 
-// â”€â”€ Toggle auto-renew â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── Toggle auto-renew ─────────────────────────────────────────────────────────
 
 export const toggleAutoRenew = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((d) =>
-    z
-      .object({
-        numberId: z.string().uuid(),
-        autoRenew: z.boolean(),
-      })
-      .parse(d),
+    z.object({
+      numberId:   z.string().uuid(),
+      autoRenew:  z.boolean(),
+    }).parse(d),
   )
   .handler(async ({ data, context }) => {
     const { userId } = context;
@@ -89,7 +82,7 @@ export const toggleAutoRenew = createServerFn({ method: "POST" })
     return { success: true, autoRenew: data.autoRenew } as const;
   });
 
-// â”€â”€ Extend number by 1 month (wallet debit + Telnyx renewal) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── Extend number by 1 month (wallet debit + Telnyx renewal) ─────────────────
 
 export const extendNumber = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
@@ -99,16 +92,13 @@ export const extendNumber = createServerFn({ method: "POST" })
 
     const { data: num } = await supabaseAdmin
       .from("virtual_numbers")
-      .select(
-        "phone_number, provider, provider_sid, twilio_sid, monthly_ngn, monthly_usd, country_code, expires_at",
-      )
+      .select("phone_number, provider, provider_sid, twilio_sid, monthly_ngn, monthly_usd, country_code, expires_at")
       .eq("id", data.numberId)
       .eq("user_id", userId)
       .single();
 
     if (!num) return { error: true, message: "Number not found" } as const;
-    if (num.provider !== "telnyx")
-      return { error: true, message: "Only Telnyx numbers can be manually extended" } as const;
+    if (num.provider !== "telnyx") return { error: true, message: "Only Telnyx numbers can be manually extended" } as const;
 
     const { debitWallet } = await import("@/lib/wallet.server");
     const ok = await debitWallet({
@@ -119,9 +109,7 @@ export const extendNumber = createServerFn({ method: "POST" })
     if (!ok) return { error: true, message: "Insufficient wallet balance" } as const;
 
     const currentExpiry = num.expires_at ? new Date(num.expires_at) : new Date();
-    const newExpiry = new Date(
-      Math.max(currentExpiry.getTime(), Date.now()) + 31 * 24 * 60 * 60 * 1000,
-    );
+    const newExpiry = new Date(Math.max(currentExpiry.getTime(), Date.now()) + 31 * 24 * 60 * 60 * 1000);
 
     await supabaseAdmin
       .from("virtual_numbers")
@@ -132,7 +120,7 @@ export const extendNumber = createServerFn({ method: "POST" })
     return { success: true, expiresAt: newExpiry.toISOString() } as const;
   });
 
-// â”€â”€ Configure call forwarding â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── Configure call forwarding ─────────────────────────────────────────────────
 
 // E.164 phone format: +<country_code><number>, e.g. +14155552671
 const e164Regex = /^\+[1-9]\d{6,14}$/;
@@ -140,17 +128,12 @@ const e164Regex = /^\+[1-9]\d{6,14}$/;
 export const setCallForward = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((d) =>
-    z
-      .object({
-        numberId: z.string().uuid(),
-        // Strict E.164 validation prevents premium-rate / SIP URI abuse
-        forwardTo: z
-          .string()
-          .regex(e164Regex, "Must be a valid E.164 phone number (e.g. +14155552671)")
-          .nullable(),
-        enabled: z.boolean(),
-      })
-      .parse(d),
+    z.object({
+      numberId:  z.string().uuid(),
+      // Strict E.164 validation prevents premium-rate / SIP URI abuse
+      forwardTo: z.string().regex(e164Regex, "Must be a valid E.164 phone number (e.g. +14155552671)").nullable(),
+      enabled:   z.boolean(),
+    }).parse(d),
   )
   .handler(async ({ data, context }) => {
     const { userId } = context;
@@ -168,36 +151,34 @@ export const setCallForward = createServerFn({ method: "POST" })
     await supabaseAdmin
       .from("virtual_numbers")
       .update({
-        call_forward_to: data.forwardTo,
+        call_forward_to:      data.forwardTo,
         call_forward_enabled: data.enabled && !!data.forwardTo,
       })
       .eq("id", data.numberId)
       .eq("user_id", userId);
 
-    // Tell Telnyx (best-effort â€” may fail if number not in Call Control mode)
+    // Tell Telnyx (best-effort — may fail if number not in Call Control mode)
     if (num.provider === "telnyx" && num.provider_sid) {
       try {
         const { configureTelnyxCallForward } = await import("@/lib/services/phone-numbers");
         await configureTelnyxCallForward(num.provider_sid, data.enabled ? data.forwardTo : null);
-      } catch {
-        console.warn("[numbers] call forwarding configuration failed");
+      } catch (e) {
+        console.warn("[callForward] Telnyx config error (non-fatal):", e);
       }
     }
 
     return { success: true } as const;
   });
 
-// â”€â”€ Update number label â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── Update number label ───────────────────────────────────────────────────────
 
 export const updateNumberLabel = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((d) =>
-    z
-      .object({
-        numberId: z.string().uuid(),
-        label: z.string().max(50).nullable(),
-      })
-      .parse(d),
+    z.object({
+      numberId: z.string().uuid(),
+      label:    z.string().max(50).nullable(),
+    }).parse(d),
   )
   .handler(async ({ data, context }) => {
     const { userId } = context;
@@ -210,7 +191,7 @@ export const updateNumberLabel = createServerFn({ method: "POST" })
     return { success: true } as const;
   });
 
-// â”€â”€ SMS Templates â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── SMS Templates ─────────────────────────────────────────────────────────────
 
 export const getTemplates = createServerFn({ method: "GET" })
   .middleware([requireSupabaseAuth])
@@ -228,12 +209,10 @@ export const getTemplates = createServerFn({ method: "GET" })
 export const createTemplate = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((d) =>
-    z
-      .object({
-        name: z.string().min(1).max(50),
-        body: z.string().min(1).max(1600),
-      })
-      .parse(d),
+    z.object({
+      name: z.string().min(1).max(50),
+      body: z.string().min(1).max(1600),
+    }).parse(d),
   )
   .handler(async ({ data, context }) => {
     const { userId } = context;
@@ -259,7 +238,7 @@ export const deleteTemplate = createServerFn({ method: "POST" })
     return { success: true } as const;
   });
 
-// â”€â”€ Number analytics â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── Number analytics ──────────────────────────────────────────────────────────
 
 export const getNumberAnalytics = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
@@ -277,7 +256,7 @@ export const getNumberAnalytics = createServerFn({ method: "POST" })
     if (error) return { error: true, message: error.message } as const;
 
     const msgs = messages ?? [];
-    const inbound = msgs.filter((m) => m.direction !== "outbound");
+    const inbound  = msgs.filter((m) => m.direction !== "outbound");
     const outbound = msgs.filter((m) => m.direction === "outbound");
 
     // Sender frequency
@@ -290,18 +269,18 @@ export const getNumberAnalytics = createServerFn({ method: "POST" })
 
     // 30-day count
     const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
-    const last30 = inbound.filter((m) => m.received_at >= thirtyDaysAgo).length;
+    const last30        = inbound.filter((m) => m.received_at >= thirtyDaysAgo).length;
 
     return {
-      totalInbound: inbound.length,
+      totalInbound:  inbound.length,
       totalOutbound: outbound.length,
-      last30Days: last30,
-      lastActivity: inbound[0]?.received_at ?? null,
+      last30Days:    last30,
+      lastActivity:  inbound[0]?.received_at ?? null,
       topSenders,
     } as const;
   });
 
-// â”€â”€ Mark messages as read â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── Mark messages as read ─────────────────────────────────────────────────────
 
 export const markMessagesRead = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
@@ -317,17 +296,15 @@ export const markMessagesRead = createServerFn({ method: "POST" })
     return { success: true } as const;
   });
 
-// â”€â”€ Search messages â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── Search messages ───────────────────────────────────────────────────────────
 
 export const searchMessages = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((d) =>
-    z
-      .object({
-        query: z.string().min(1).max(200),
-        numberId: z.string().uuid().optional(),
-      })
-      .parse(d),
+    z.object({
+      query:    z.string().min(1).max(200),
+      numberId: z.string().uuid().optional(),
+    }).parse(d),
   )
   .handler(async ({ data, context }) => {
     const { userId } = context;
@@ -347,7 +324,7 @@ export const searchMessages = createServerFn({ method: "POST" })
     return { messages: msgs ?? [] } as const;
   });
 
-// â”€â”€ Export all messages for a number as CSV data â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── Export all messages for a number as CSV data ──────────────────────────────
 
 export const exportMessages = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
@@ -368,7 +345,7 @@ export const exportMessages = createServerFn({ method: "POST" })
     if (error) return { error: true, message: error.message, csv: "" } as const;
 
     const rows = msgs ?? [];
-    const header = "Date,Direction,From,To,Body,Status\n";
+    const header = "Date,Direction,From,To,Body,Status,Provider\n";
     const body = rows
       .map((m) =>
         [
@@ -378,6 +355,7 @@ export const exportMessages = createServerFn({ method: "POST" })
           m.to_number,
           `"${(m.body ?? "").replace(/"/g, '""')}"`,
           m.status,
+          m.provider,
         ].join(","),
       )
       .join("\n");
@@ -385,18 +363,16 @@ export const exportMessages = createServerFn({ method: "POST" })
     return { csv: header + body } as const;
   });
 
-// â”€â”€ SMSPool: List active temp orders â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── SMSPool: List active temp orders ─────────────────────────────────────────
 
 export const listSMSPoolOrders = createServerFn({ method: "GET" })
   .middleware([requireSupabaseAuth])
   .handler(async ({ context }) => {
     const { userId } = context;
-    // Pull active SMSPool numbers from our own DB (not SMSPool API â€” more reliable)
+    // Pull active SMSPool numbers from our own DB (not SMSPool API — more reliable)
     const { data, error } = await supabaseAdmin
       .from("virtual_numbers")
-      .select(
-        "id, phone_number, country_code, provider_sid, twilio_sid, status, expires_at, created_at",
-      )
+      .select("id, phone_number, country_code, provider_sid, twilio_sid, status, expires_at, created_at")
       .eq("user_id", userId)
       .eq("provider", "smspool")
       .neq("status", "released")
@@ -406,7 +382,7 @@ export const listSMSPoolOrders = createServerFn({ method: "GET" })
     return { orders: data ?? [] } as const;
   });
 
-// â”€â”€ SMSPool: Cancel temp order + refund wallet â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── SMSPool: Cancel temp order + refund wallet ────────────────────────────────
 
 export const cancelSMSPoolTempOrder = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
@@ -428,14 +404,12 @@ export const cancelSMSPoolTempOrder = createServerFn({ method: "POST" })
 
     const orderId = num.provider_sid ?? num.twilio_sid;
 
-    // Try to cancel on SMSPool (best-effort â€” may already be expired)
+    // Try to cancel on SMSPool (best-effort — may already be expired)
     if (orderId && !orderId.startsWith("smspool_pending_")) {
       try {
         const { cancelSMSPoolOrder } = await import("@/lib/services/phone-numbers");
         await cancelSMSPoolOrder(orderId);
-      } catch {
-        /* SMSPool may reject if already expired â€” still mark released */
-      }
+      } catch { /* SMSPool may reject if already expired — still mark released */ }
     }
 
     // Refund the actual amount debited. If the row has no recorded amount, do not invent a static price.
@@ -444,8 +418,8 @@ export const cancelSMSPoolTempOrder = createServerFn({ method: "POST" })
       const { creditWallet } = await import("@/lib/wallet.server");
       await creditWallet({
         userId,
-        amountNgn: refundNgn,
-        type: "refund",
+        amountNgn:   refundNgn,
+        type:        "refund",
         description: "Refund: cancelled SMSPool order",
       });
     }
@@ -459,7 +433,7 @@ export const cancelSMSPoolTempOrder = createServerFn({ method: "POST" })
     return { success: true } as const;
   });
 
-// â”€â”€ SMSPool: Resend SMS request â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── SMSPool: Resend SMS request ───────────────────────────────────────────────
 
 export const resendSMSPoolOrder = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
@@ -490,7 +464,7 @@ export const resendSMSPoolOrder = createServerFn({ method: "POST" })
     }
   });
 
-// SMSPool: Buy rental number (multi-day)
+// SMSPool: Rental numbers (multi-day)
 
 const smsPoolRentalSchema = z.object({
   rentalId: z.string().min(1),
@@ -504,7 +478,6 @@ type SMSPoolRentalApiItem = {
   name?: string;
   tag?: string;
   region?: string;
-  country_short?: string;
   pricing?: Record<string, number | string>;
   priority?: number;
   pool?: number;
@@ -531,32 +504,31 @@ type SMSPoolRentalPurchaseResponse = {
 };
 
 function getSMSPoolApiKey(): string {
-  const key = process.env.SMSPOOL_API_KEY ?? process.env.SMSPOOL_KEY;
+  const key =
+    process.env.SMSPOOL_API_KEY ??
+    process.env.SMSPOOL_KEY;
 
   if (!key) {
-    throw new Error("SMSPool API key is missing. Set SMSPOOL_API_KEY or SMSPOOL_KEY.");
+    throw new Error(
+      "SMSPool API key is missing. Set SMSPOOL_API_KEY or SMSPOOL_KEY."
+    );
   }
 
   return key;
 }
 
+/**
+ * Convert the country coming from the frontend into names SMSPool
+ * uses in /rental/retrieve_all.
+ */
 function smsPoolRentalCountryMatches(
   requestedCountry: string,
-  rental: SMSPoolRentalApiItem,
+  rental: SMSPoolRentalApiItem
 ): boolean {
   const requested = requestedCountry
     .trim()
     .toUpperCase()
     .replace(/[^A-Z]/g, "");
-
-  const shortCountry = String(rental.country_short ?? "")
-    .trim()
-    .toUpperCase()
-    .replace(/[^A-Z]/g, "");
-
-  if (shortCountry === requested) {
-    return true;
-  }
 
   const name = String(rental.name ?? "")
     .trim()
@@ -571,11 +543,14 @@ function smsPoolRentalCountryMatches(
   const aliases: Record<string, string[]> = {
     US: ["US", "USA", "UNITEDSTATES", "UNITEDSTATESOFAMERICA"],
     USA: ["US", "USA", "UNITEDSTATES", "UNITEDSTATESOFAMERICA"],
+
     GB: ["GB", "UK", "UNITEDKINGDOM", "GREATBRITAIN"],
     UK: ["GB", "UK", "UNITEDKINGDOM", "GREATBRITAIN"],
+
     CA: ["CA", "CANADA"],
     AU: ["AU", "AUSTRALIA"],
     NZ: ["NZ", "NEWZEALAND"],
+
     RU: ["RU", "RUSSIA"],
     FR: ["FR", "FRANCE"],
     DE: ["DE", "GERMANY"],
@@ -593,13 +568,16 @@ function smsPoolRentalCountryMatches(
     PL: ["PL", "POLAND"],
     CZ: ["CZ", "CZECHREPUBLIC"],
     PT: ["PT", "PORTUGAL"],
+
     NG: ["NG", "NIGERIA"],
     ZA: ["ZA", "SOUTHAFRICA"],
     GH: ["GH", "GHANA"],
     KE: ["KE", "KENYA"],
+
     MX: ["MX", "MEXICO"],
     BR: ["BR", "BRAZIL"],
     AR: ["AR", "ARGENTINA"],
+
     IN: ["IN", "INDIA"],
     PK: ["PK", "PAKISTAN"],
     ID: ["ID", "INDONESIA"],
@@ -609,10 +587,12 @@ function smsPoolRentalCountryMatches(
     PH: ["PH", "PHILIPPINES"],
     JP: ["JP", "JAPAN"],
     KR: ["KR", "SOUTHKOREA", "KOREA"],
+
     IL: ["IL", "ISRAEL"],
     TR: ["TR", "TURKEY"],
     AE: ["AE", "UNITEDARABEMIRATES", "UAE"],
     SA: ["SA", "SAUDIARABIA"],
+
     KZ: ["KZ", "KAZAKHSTAN"],
     KG: ["KG", "KYRGYZSTAN"],
     CY: ["CY", "CYPRUS"],
@@ -620,96 +600,144 @@ function smsPoolRentalCountryMatches(
 
   const accepted = aliases[requested] ?? [requested];
 
-  return accepted.some(
-    (alias) => name === alias || tag === alias || name.includes(alias) || tag.includes(alias),
-  );
+  return accepted.some((alias) => {
+    return (
+      name === alias ||
+      tag === alias ||
+      name.includes(alias) ||
+      tag.includes(alias)
+    );
+  });
 }
 
-export const getSmsPoolRentalOptions = createServerFn({ method: "POST" })
+
+// ------------------------------------------------------
+// GET SMSPOOL RENTAL OPTIONS
+// ------------------------------------------------------
+
+export const getSmsPoolRentalOptions = createServerFn({
+  method: "POST",
+})
   .middleware([requireSupabaseAuth])
   .inputValidator((d) =>
     z
       .object({
         country: z.string().min(1).max(50),
-        type: z.union([z.literal(0), z.literal(1)]).default(0),
+
+        // SMSPool:
+        // 0 / 1 controls whether the returned rental type
+        // is extendable according to their API.
+        type: z
+          .union([z.literal(0), z.literal(1)])
+          .default(0),
       })
-      .parse(d),
+      .parse(d)
   )
   .handler(async ({ data }) => {
-    const { country } = data;
+    const { country, type } = data;
 
-    const baseUrl = process.env.SMSPOOL_BASE ?? "https://api.smspool.net";
+    const baseUrl =
+      process.env.SMSPOOL_BASE ??
+      "https://api.smspool.net";
 
     const endpoint = `${baseUrl}/rental/retrieve_all`;
 
     try {
-      const fetchRentalType = async (type: 0 | 1) => {
-        const body = new FormData();
+      const body = new FormData();
 
-        body.append("key", getSMSPoolApiKey());
-        body.append("type", String(type));
+      body.append("key", getSMSPoolApiKey());
+      body.append("type", String(type));
 
-        const response = await fetch(endpoint, {
-          method: "POST",
-          body,
-        });
+      console.info("[smspool] loading rental options", {
+        endpoint,
+        country,
+        type,
+      });
 
-        const rawText = await response.text();
+      const response = await fetch(endpoint, {
+        method: "POST",
+        body,
+      });
 
-        let json: SMSPoolRentalListResponse | null = null;
+      const rawText = await response.text();
 
-        try {
-          json = rawText ? (JSON.parse(rawText) as SMSPoolRentalListResponse) : null;
-        } catch {
-          return [];
-        }
+      let json: SMSPoolRentalListResponse | null = null;
 
-        /*
-         * SMSPool may return an error/no-rentals response for
-         * one type while the other type still has inventory.
-         * Do not fail the entire request because of that.
-         */
-        if (!response.ok || !json || json.success !== 1 || !Array.isArray(json.data)) {
-          return [];
-        }
+      try {
+        json = rawText
+          ? (JSON.parse(rawText) as SMSPoolRentalListResponse)
+          : null;
+      } catch {
+        json = null;
+      }
 
-        return json.data;
-      };
+      console.info("[smspool] rental options response", {
+        status: response.status,
+        ok: response.ok,
+        success: json?.success,
+        message: json?.message,
+        total:
+          Array.isArray(json?.data)
+            ? json.data.length
+            : 0,
+      });
 
-      // SMSPool uses type to separate extendable and non-extendable rental
-      // catalogues. Keep those price schedules separate in the customer UI.
-      const allRentals = await fetchRentalType(data.type);
+      if (!response.ok) {
+        return {
+          error: true,
+          message:
+            json?.message ??
+            `SMSPool rental lookup failed with HTTP ${response.status}`,
+          provider: "smspool",
+          endpoint,
+          status: response.status,
+          country,
+          service: "any",
+          operation: "list_rental_tiers",
+          rentals: [],
+        } as const;
+      }
+
+      if (
+        !json ||
+        json.success !== 1 ||
+        !Array.isArray(json.data)
+      ) {
+        return {
+          error: true,
+          message:
+            json?.message ??
+            "SMSPool did not return any rental products.",
+          provider: "smspool",
+          endpoint,
+          status: response.status,
+          country,
+          service: "any",
+          operation: "list_rental_tiers",
+          rentals: [],
+        } as const;
+      }
 
       /*
-       * Remove duplicate products.
+       * SMSPool may return several rental products for the
+       * same country, for example:
+       *
+       * United States
+       * United States (Single service)
+       *
+       * We keep all products matching the requested country.
        */
-      const uniqueRentals = Array.from(
-        new Map(
-          allRentals.map((rental) => [
-            String(rental.ID ?? "") + "|" + String(rental.tag ?? rental.name ?? ""),
-            rental,
-          ]),
-        ).values(),
+      const matchingProducts = json.data.filter((item) =>
+        smsPoolRentalCountryMatches(country, item)
       );
-
-      const matchingProducts = uniqueRentals.filter((rental) =>
-        smsPoolRentalCountryMatches(country, rental),
-      );
-
-      const { getCachedFxRate } = await import("@/lib/wallet.server");
-      const fxRate = await getCachedFxRate();
 
       const rentals = matchingProducts
         .map((item) => {
-          const pricing: Record<
-            string,
-            {
-              customerNgn: number;
-              customerUsd: number;
-            }
-          > = {};
+          const pricing: Record<string, number> = {};
 
-          for (const [days, rawPrice] of Object.entries(item.pricing ?? {})) {
+          for (const [days, rawPrice] of Object.entries(
+            item.pricing ?? {}
+          )) {
             const parsedDays = Number(days);
             const parsedPrice = Number(rawPrice);
 
@@ -720,138 +748,348 @@ export const getSmsPoolRentalOptions = createServerFn({ method: "POST" })
               Number.isFinite(parsedPrice) &&
               parsedPrice >= 0
             ) {
-              const customerPrice = calculateCustomerPrice(parsedPrice, fxRate);
-              pricing[String(parsedDays)] = {
-                customerNgn: customerPrice.customerNgn,
-                customerUsd: customerPrice.customerUsd,
-              };
+              pricing[String(parsedDays)] = parsedPrice;
             }
           }
 
           return {
             rentalId: String(item.ID ?? ""),
+
+            /*
+             * Keep country as the code/value requested by
+             * your frontend so BuyNumberDialog can continue
+             * matching against tempCountry.
+             */
             country,
 
+            name:
+              item.name ??
+              item.tag ??
+              country,
+
+            tag:
+              item.tag ??
+              item.name ??
+              country,
+
+            region:
+              item.region ??
+              null,
+
             pricing,
+
+            priority:
+              item.priority ??
+              0,
+
+            pool:
+              item.pool ??
+              null,
+
+            singleService:
+              item.single_service ??
+              null,
+
+            singleServiceExtend:
+              item.single_service_extend ??
+              null,
+
+            isRefundable:
+              item.is_refundable === 1,
+
+            refundWithin:
+              item.refund_within ??
+              0,
+
+            refundMinDays:
+              item.refund_min_days ??
+              0,
           };
         })
-        .filter((item) => item.rentalId.length > 0 && Object.keys(item.pricing).length > 0);
+        .filter(
+          (item) =>
+            item.rentalId.length > 0 &&
+            Object.keys(item.pricing).length > 0
+        );
 
       if (rentals.length === 0) {
         return {
           error: true,
-          message: "No flexible rentals are currently available for this country.",
+          message: `SMSPool currently has no rental products available for ${country}.`,
+          provider: "smspool",
+          endpoint,
+          status: response.status,
+          country,
+          service: "any",
+          operation: "list_rental_tiers",
           rentals: [],
         } as const;
       }
 
       return {
         success: true,
+        provider: "smspool",
+        status: response.status,
+        country,
+        type,
         rentals,
       } as const;
-    } catch {
-      console.error("[numbers] flexible rental lookup failed");
+    } catch (error) {
+      console.error(
+        "[smspool] rental option lookup failed",
+        error
+      );
 
       return {
         error: true,
-        message: "Unable to retrieve flexible rentals right now.",
+        message:
+          error instanceof Error
+            ? error.message
+            : "Unable to retrieve SMSPool rental numbers.",
+        provider: "smspool",
+        endpoint,
+        status: 500,
+        country,
+        service: "any",
+        operation: "list_rental_tiers",
         rentals: [],
       } as const;
     }
   });
 
-export const buyRentalSMSPool = createServerFn({ method: "POST" })
+
+// ------------------------------------------------------
+// PURCHASE SMSPOOL RENTAL
+// ------------------------------------------------------
+
+export const buyRentalSMSPool = createServerFn({
+  method: "POST",
+})
   .middleware([requireSupabaseAuth])
-  .inputValidator((d) => smsPoolRentalSchema.parse(d))
+  .inputValidator((d) =>
+    smsPoolRentalSchema.parse(d)
+  )
   .handler(async ({ data, context }) => {
     const { userId } = context;
-    let chargedAmountNgn: number | null = null;
+
+    const {
+      rentalId,
+      country,
+      service,
+      days,
+    } = data;
+
+    const baseUrl =
+      process.env.SMSPOOL_BASE ??
+      "https://api.smspool.net";
+
+    const endpoint = `${baseUrl}/purchase/rental`;
 
     try {
-      // Re-read the price catalogue on the server. The rental ID, duration, and any
-      // price sent by the browser are never trusted for billing.
-      const catalog = await getSMSPoolRentals(1);
-      const rental = catalog.find(
-        (item) =>
-          item.rentalId === data.rentalId &&
-          smsPoolRentalCountryMatches(data.country, {
-            ID: item.rentalId,
-            name: item.name,
-            tag: item.tag,
-            pricing: item.pricing,
-          }),
-      );
-      const providerUsd = Number(rental?.pricing[String(data.days)]);
+      const body = new FormData();
 
-      if (!rental || !Number.isFinite(providerUsd) || providerUsd <= 0) {
+      body.append("key", getSMSPoolApiKey());
+      body.append("id", rentalId);
+      body.append("days", String(days));
+
+      /*
+       * service_id is OPTIONAL.
+       *
+       * Do not send "any" because SMSPool expects an actual
+       * service ID if service_id is present.
+       */
+      if (
+        service &&
+        service !== "any" &&
+        service !== "all"
+      ) {
+        body.append("service_id", service);
+      }
+
+      /*
+       * We do not need a shareable rental token for normal
+       * purchases, so explicitly disable it.
+       */
+      body.append("create_token", "0");
+
+      console.info("[smspool] rental purchase attempt", {
+        userId,
+        rentalId,
+        country,
+        service,
+        days,
+        endpoint,
+      });
+
+      const response = await fetch(endpoint, {
+        method: "POST",
+        body,
+      });
+
+      const rawText = await response.text();
+
+      let json: SMSPoolRentalPurchaseResponse | null = null;
+
+      try {
+        json = rawText
+          ? (JSON.parse(
+              rawText
+            ) as SMSPoolRentalPurchaseResponse)
+          : null;
+      } catch {
+        json = null;
+      }
+
+      console.info("[smspool] rental purchase response", {
+        status: response.status,
+        ok: response.ok,
+        success: json?.success,
+        message: json?.message,
+        days: json?.days,
+        expiry: json?.expiry,
+
+        // Don't dump the actual rental code into logs.
+        hasRentalCode: Boolean(
+          json?.rental_code
+        ),
+
+        hasPhoneNumber: Boolean(
+          json?.phonenumber
+        ),
+      });
+
+      if (!response.ok) {
         return {
           error: true,
-          message: "This rental option is no longer available.",
+          message:
+            json?.message ??
+            `SMSPool rental purchase failed with HTTP ${response.status}`,
+          provider: "smspool",
+          endpoint,
+          status: response.status,
+          country,
+          service,
+          operation: "purchase_rental",
         } as const;
       }
 
-      const { getCachedFxRate, debitWallet } = await import("@/lib/wallet.server");
-      const price = calculateCustomerPrice(providerUsd, await getCachedFxRate());
-      const debited = await debitWallet({
-        userId,
-        amountNgn: price.customerNgn,
-        phoneNumber: `Flexible rental/${data.country}`,
-        description: `Flexible rental for ${data.days} day${data.days === 1 ? "" : "s"}`,
-      });
-
-      if (!debited) {
-        return { error: true, message: "Insufficient wallet balance." } as const;
+      if (
+        !json ||
+        json.success !== 1
+      ) {
+        return {
+          error: true,
+          message:
+            json?.message ??
+            "SMSPool rejected the rental purchase.",
+          provider: "smspool",
+          endpoint,
+          status: response.status,
+          country,
+          service,
+          operation: "purchase_rental",
+        } as const;
       }
-      chargedAmountNgn = price.customerNgn;
 
-      const result = await purchaseSMSPoolRental(data.rentalId, data.days, data.service);
-      const expiresAt =
-        result.expiresIn > 10_000_000
-          ? new Date(result.expiresIn > 10_000_000_000 ? result.expiresIn : result.expiresIn * 1000)
-          : new Date(Date.now() + Math.max(60, result.expiresIn) * 1000);
+      if (
+        !json.phonenumber ||
+        !json.rental_code
+      ) {
+        console.error(
+          "[smspool] successful rental response missing required fields",
+          {
+            status: response.status,
+            success: json.success,
+            hasPhoneNumber: Boolean(
+              json.phonenumber
+            ),
+            hasRentalCode: Boolean(
+              json.rental_code
+            ),
+          }
+        );
 
-      const { error: numberError } = await supabaseAdmin.from("virtual_numbers").insert({
-        user_id: userId,
-        twilio_sid: result.orderId,
-        provider_sid: result.orderId,
-        provider: "smspool",
-        phone_number: result.phoneNumber,
-        friendly_name: result.phoneNumber,
-        country_code: data.country.toUpperCase().slice(0, 2),
-        number_type: "flexible rental",
-        status: "active",
-        monthly_usd: price.customerUsd,
-        monthly_ngn: price.customerNgn,
-        expires_at: expiresAt.toISOString(),
-      });
-
-      if (numberError) throw numberError;
+        return {
+          error: true,
+          message:
+            "SMSPool created the rental but did not return the expected phone number or rental code.",
+          provider: "smspool",
+          endpoint,
+          status: response.status,
+          country,
+          service,
+          operation: "purchase_rental",
+        } as const;
+      }
 
       return {
         success: true,
-        phoneNumber: result.phoneNumber,
-        expiresIn: result.expiresIn,
+        provider: "smspool",
+
+        message:
+          json.message ??
+          "Rental purchased successfully.",
+
+        phoneNumber:
+          json.phonenumber,
+
+        /*
+         * Important:
+         * The rentalCode is SMSPool's identifier for this
+         * rental. We will store this server-side when we wire
+         * the database.
+         */
+        rentalCode:
+          json.rental_code,
+
+        days:
+          Number(json.days ?? days),
+
+        /*
+         * SMSPool returns expiry as Unix seconds.
+         */
+        expiry:
+          json.expiry ?? null,
+
+        expiresAt:
+          json.expiry
+            ? new Date(
+                json.expiry * 1000
+              ).toISOString()
+            : null,
+
+        rentalId,
+        country,
+        service,
       } as const;
-    } catch {
-      // A failed supplier request or persistence failure must never cost the customer funds.
-      // Refund through the same wallet ledger used for all number purchases.
-      try {
-        if (chargedAmountNgn !== null) {
-          const { creditWallet } = await import("@/lib/wallet.server");
-          await creditWallet({
-            userId,
-            amountNgn: chargedAmountNgn,
-            type: "refund",
-            description: "Refund: flexible rental could not be issued",
-          });
+    } catch (error) {
+      console.error(
+        "[smspool] rental purchase failed",
+        {
+          userId,
+          rentalId,
+          country,
+          service,
+          days,
+          error:
+            error instanceof Error
+              ? error.message
+              : String(error),
         }
-      } catch {
-        console.error("[numbers] flexible rental refund failed");
-      }
-      console.error("[numbers] flexible rental purchase failed");
+      );
+
       return {
         error: true,
-        message: "This rental is currently unavailable. Please try another option.",
+        message:
+          error instanceof Error
+            ? error.message
+            : "Unable to purchase SMSPool rental.",
+        provider: "smspool",
+        endpoint,
+        status: 500,
+        country,
+        service,
+        operation: "purchase_rental",
       } as const;
     }
   });

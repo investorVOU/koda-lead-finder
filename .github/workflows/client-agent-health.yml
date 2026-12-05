@@ -1,0 +1,28 @@
+name: Private client-agent health check
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '*/5 * * * *'
+permissions: {}
+concurrency:
+  group: private-client-agent-health
+  cancel-in-progress: false
+jobs:
+  health:
+    # No runner is allocated until the deployed URL and explicit enable flag exist.
+    if: vars.CLIENT_AGENT_HEALTHCHECK_ENABLED == 'true' && vars.CLIENT_AGENT_HEALTHCHECK_URL != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Check the deployed Fastify health endpoint
+        env:
+          HEALTH_URL: ${{ vars.CLIENT_AGENT_HEALTHCHECK_URL }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$HEALTH_URL" in
+            https://*/health) ;;
+            *) echo 'Configure an HTTPS /health endpoint in CLIENT_AGENT_HEALTHCHECK_URL'; exit 1 ;;
+          esac
+          curl --fail --silent --show-error --max-time 90 --retry 1 --retry-delay 10 "$HEALTH_URL" > /dev/null
+          echo 'Client-agent health endpoint responded successfully.'

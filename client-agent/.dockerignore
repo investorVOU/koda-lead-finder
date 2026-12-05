@@ -8,3 +8,5 @@ backups
 .git
 supabase/.temp
 *.log
+searxng-settings.yml
+**/*secret*

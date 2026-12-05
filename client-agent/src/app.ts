@@ -28,14 +28,20 @@ import { suppressBusiness } from "./compliance.js";
 import { providerStatus, telegram } from "./providers.js";
 import { inboundSchema } from "./inbox.js";
 import { analytics } from "./analytics.js";
-import { activationCheck } from "./supervisor.js";
 import { proposalPdf } from "./proposals.js";
 import { contactRows, exportContacts, parseContactImport } from "./email-finder.js";
 import { regionalApi } from "./regional-api.js";
 import { pricingProfiles } from "./pricing.js";
+import { requestConfig, runtimeConfig } from "./runtime-config.js";
+import { integrationApi } from "./integration-api.js";
+import { setOperation } from "./operations.js";
+import { markWebhook } from "./integrations.js";
+import { manualWhatsAppApi } from "./manual-whatsapp.js";
+import { placesSearchBridge } from "./search.js";
 
 const uuid = z.string().uuid();
-export async function buildApp(db: Database, c: Config, serveUi = true) {
+export async function buildApp(db: Database, base: Config, serveUi = true) {
+  const { context, config: c } = requestConfig(base);
   const app = Fastify({ logger: false, bodyLimit: 1_000_000, trustProxy: false });
   await app.register(cookie);
   await app.register(rateLimit, { max: 120, timeWindow: "1 minute" });
@@ -53,6 +59,10 @@ export async function buildApp(db: Database, c: Config, serveUi = true) {
     { parseAs: "string" },
     (_request, body, done) => done(null, Object.fromEntries(new URLSearchParams(body as string))),
   );
+  app.addHook("onRequest", (req, _reply, done) => {
+    if (req.url.split("?")[0] === "/health") return context.run(base, done);
+    void runtimeConfig(db, base).then((snapshot) => context.run(snapshot, done), done);
+  });
   app.addHook("onRequest", async (req, reply) => {
     reply
       .header("X-Content-Type-Options", "nosniff")
@@ -69,6 +79,7 @@ export async function buildApp(db: Database, c: Config, serveUi = true) {
     const publicRoute =
       path === "/health" ||
       path === "/api/login" ||
+      path === "/api/integrations/gmail/oauth/callback" ||
       /^\/api\/webhooks\/(resend|whatsapp|smtp|provider|telegram)$/.test(path) ||
       /^\/api\/unsubscribe\/[a-f0-9-]+$/.test(path);
     if (!path.startsWith("/api/") || publicRoute) return;
@@ -124,6 +135,12 @@ export async function buildApp(db: Database, c: Config, serveUi = true) {
       return reply.code(503).send({ ok: false });
     }
   });
+  app.get("/internal/search/places", async (req, reply) => {
+    const expected = c.integrations.INTERNAL_SEARCH_TOKEN;
+    if (!expected || !["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.ip) || !equal(String(req.headers["x-internal-search-token"] ?? ""), expected)) return reply.code(404).send({ error: "Not found" });
+    const { q } = z.object({ q: z.string().min(2).max(300) }).parse(req.query);
+    return placesSearchBridge(db, c, q);
+  });
   app.post(
     "/api/login",
     { config: { rateLimit: { max: 5, timeWindow: "15 minutes" } } },
@@ -172,6 +189,8 @@ export async function buildApp(db: Database, c: Config, serveUi = true) {
   );
   app.get("/api/me", async (req) => ({ csrf: (req as any).session.csrf }));
   regionalApi(app, db);
+  integrationApi(app, db, base);
+  manualWhatsAppApi(app, db, c);
   app.post("/api/logout", async (req, reply) => {
     await db.query("DELETE FROM sessions WHERE digest=$1", [(req as any).session.digest]);
     reply.clearCookie("client_agent_session", { path: "/" });
@@ -195,6 +214,8 @@ export async function buildApp(db: Database, c: Config, serveUi = true) {
   app.put("/api/settings", async (req, reply) => {
     const value = settingsSchema.parse(req.body);
     const previous = await settings(db);
+    if (JSON.stringify(value.operation) !== JSON.stringify(previous.operation))
+      return reply.code(409).send({ error: "Operating state changed. Reload and use the dedicated operation controls." });
     if (value.activated && !previous.activated)
       return reply.code(400).send({ error: "Use explicit activation control to enable outbound" });
     if (value.followupDays.some((x, i) => i > 0 && x <= value.followupDays[i - 1]))
@@ -207,25 +228,12 @@ export async function buildApp(db: Database, c: Config, serveUi = true) {
   });
   app.post("/api/activate", async (req, reply) => {
     z.object({ confirmation: z.literal("ACTIVATE ELIGIBLE OUTBOUND") }).parse(req.body);
-    const errors = await activationCheck(db, c);
-    if (errors.length) return reply.code(400).send({ error: errors.join("; ") });
-    const s = await settings(db);
-    if (!providerStatus(c, s)[s.emailProvider])
-      return reply.code(400).send({ error: "Selected email provider is incomplete" });
-    await db.query(
-      `UPDATE settings SET value=jsonb_set(jsonb_set(value,'{activated}','true'),'{paused}','false') WHERE id=true`,
-    );
-    await activity(db, "supervisor", "Owner explicitly activated eligible outbound");
-    return { ok: true };
+    void reply;
+    return setOperation(db, base, { action: "live", confirmation: "ENABLE LIVE OUTBOUND" });
   });
   app.post("/api/pause", async (req) => {
     const { paused } = z.object({ paused: z.boolean() }).parse(req.body);
-    await db.query(
-      "UPDATE settings SET value=jsonb_set(value,'{paused}',$1::jsonb) WHERE id=true",
-      [JSON.stringify(paused)],
-    );
-    await activity(db, "supervisor", paused ? "Global pause enabled" : "Global pause released");
-    return { ok: true };
+    return setOperation(db, base, { action: paused ? "pause" : "resume" });
   });
   app.get("/api/analytics", () => analytics(db));
   app.get("/api/finder/contacts", async (req) => contactRows(db, c, req.query));
@@ -247,6 +255,8 @@ export async function buildApp(db: Database, c: Config, serveUi = true) {
       [JSON.stringify(action === "pause")],
     );
     if (action !== "pause") {
+      const state = await settings(db);
+      if (state.operation.emergencyStop) throw Object.assign(new Error("Release emergency stop using research, dry run or confirmed live controls"), { statusCode: 409 });
       await db.query("UPDATE settings SET value=jsonb_set(value,'{paused}','false') WHERE id=true");
       await enqueue(db, "finder", { keyword }, `finder-owner:${Date.now()}`);
     }
@@ -314,7 +324,9 @@ export async function buildApp(db: Database, c: Config, serveUi = true) {
       .parse(req.query);
     return (
       await db.query(
-        `SELECT b.*, (SELECT count(*)::int FROM contacts WHERE business_id=b.id AND channel IN ('email','whatsapp')) contact_count FROM businesses b
+        `SELECT b.*, (SELECT count(*)::int FROM contacts WHERE business_id=b.id) contact_count,
+        COALESCE((SELECT jsonb_agg(jsonb_build_object('id',ct.id,'channel',ct.channel,'address',ct.address,'sourceUrl',ct.source_url)) FROM contacts ct WHERE ct.business_id=b.id),'[]'::jsonb) AS contacts,
+        (SELECT row_to_json(cs) FROM contact_scrapes cs WHERE cs.business_id=b.id) AS scraping FROM businesses b
       WHERE (name ILIKE $1 OR industry ILIKE $1) AND ($2='' OR stage=$2) AND ($3='' OR country=$3) AND score>=$4 AND ($6='' OR estimate_currency=$6) AND ($7='' OR pricing_profile_id=$7) AND ($8='' OR recommended_service_id=$8) AND ($9::numeric=0 OR estimated_min>=$9) AND ($10::numeric=1000000000000 OR estimated_max<=$10) ORDER BY score DESC,discovered_at DESC LIMIT 100 OFFSET $5`,
         [
           `%${q.search}%`,
@@ -430,7 +442,7 @@ export async function buildApp(db: Database, c: Config, serveUi = true) {
     const id = uuid.parse((req.params as any).id);
     const input = z
       .object({
-        channel: z.enum(["email", "whatsapp", "phone", "social"]),
+        channel: z.enum(["email", "whatsapp", "phone", "social", "contact_form"]),
         address: z.string().max(500),
         sourceUrl: z.string().url(),
         publicBusiness: z.boolean(),
@@ -571,6 +583,7 @@ export async function buildApp(db: Database, c: Config, serveUi = true) {
   });
   app.post("/api/discover", async () => {
     await enqueue(db, "discover", {}, `manual-discover:${Date.now()}`);
+    await enqueue(db, "finder", {}, `manual-finder:${Date.now()}`);
     return { ok: true };
   });
   app.post("/api/leads/:id/proposals", async (req) => {
@@ -695,6 +708,7 @@ export async function buildApp(db: Database, c: Config, serveUi = true) {
       event,
       event.data?.email_id,
     );
+    await markWebhook(db, "resend");
     return { ok: true };
   });
   app.get("/api/webhooks/whatsapp", async (req, reply) => {
@@ -705,6 +719,7 @@ export async function buildApp(db: Database, c: Config, serveUi = true) {
       !equal(String(q["hub.verify_token"] ?? ""), c.integrations.WHATSAPP_VERIFY_TOKEN)
     )
       return reply.code(403).send("Invalid verify token");
+    await markWebhook(db, "whatsapp");
     return reply.type("text/plain").send(String(q["hub.challenge"]));
   });
   app.post("/api/webhooks/whatsapp", async (req, reply) => {
@@ -717,6 +732,7 @@ export async function buildApp(db: Database, c: Config, serveUi = true) {
     )
       return reply.code(401).send({ error: "Invalid signature" });
     const payload = req.body as any;
+    await markWebhook(db, "whatsapp");
     await storeEvent("whatsapp", hash((req as any).rawBody), "messages", payload);
     for (const entry of payload.entry ?? [])
       for (const change of entry.changes ?? [])
@@ -743,6 +759,7 @@ export async function buildApp(db: Database, c: Config, serveUi = true) {
       return reply.code(401).send({ error: "Invalid signature" });
     const payload = inboundSchema.parse(req.body);
     await storeEvent("smtp", payload.id, "incoming", { ...payload, provider: "smtp" });
+    await markWebhook(db, "smtp");
     return { ok: true };
   });
   app.post("/api/webhooks/provider", async (req, reply) => {
@@ -767,6 +784,7 @@ export async function buildApp(db: Database, c: Config, serveUi = true) {
       .strict()
       .parse(req.body);
     await storeEvent(event.provider, event.id, event.kind, event, event.providerId);
+    await markWebhook(db, event.provider);
     return { ok: true };
   });
   app.post("/api/webhooks/telegram", async (req, reply) => {
@@ -791,6 +809,7 @@ export async function buildApp(db: Database, c: Config, serveUi = true) {
     )
       return reply.code(403).send({ error: "Unauthorized operator" });
     const key = `telegram-command:${body.update_id}`;
+    await markWebhook(db, "telegram");
     if (
       (
         await db.query(
@@ -809,6 +828,10 @@ export async function buildApp(db: Database, c: Config, serveUi = true) {
       await db.query("UPDATE settings SET value=jsonb_set(value,'{paused}','true') WHERE id=true");
       await telegram(c, "Agent paused.");
     } else if (command === "/resume") {
+      if (s.operation.emergencyStop) {
+        await telegram(c, "Emergency stop is active. Use the private dashboard to select research/dry run or explicitly confirm live operation.");
+        return { ok: true };
+      }
       await db.query("UPDATE settings SET value=jsonb_set(value,'{paused}','false') WHERE id=true");
       await telegram(
         c,
@@ -816,6 +839,8 @@ export async function buildApp(db: Database, c: Config, serveUi = true) {
           ? "Agent resumed under existing activation and policies."
           : "Research resumed. Outbound remains unactivated.",
       );
+    } else if (command === "/start" || command === "/help") {
+      await telegram(c, "Private KodarAi agent commands:\n/start /help /status /leads /interested /report /pause /resume /costs\nLive outbound activation requires owner confirmation in the private dashboard.");
     } else if (command === "/leads" || command === "/interested") {
       const leads = (
         await db.query(

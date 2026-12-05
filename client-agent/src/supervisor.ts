@@ -6,19 +6,21 @@ import { research } from "./research.js";
 import { qualify } from "./intelligence.js";
 import { compose, deliver, deleteLead, dueFollowups, providerHealth } from "./outreach.js";
 import { conversation, pollGmail, processEvent } from "./inbox.js";
-import { telegram } from "./providers.js";
+import { notify, flushNotifications } from "./notifications.js";
 import { analytics } from "./analytics.js";
-import { finderDiscovery, findEmails, validateContact } from "./email-finder.js";
+import { finderDiscovery, validateContact } from "./email-finder.js";
 import { generateProposal } from "./proposals.js";
 import { pricingProfiles, storeValuation } from "./pricing.js";
 import { getLead } from "./leads.js";
 import { verifyPlaceLocation } from "./locations.js";
+import { discoverContacts, directoryDiscovery } from "./contact-pipeline.js";
 
-export function handlers(db: Database, c: Config) {
+export function handlers(db: Database, c: Config): Record<string, (payload: any) => Promise<void>> {
   return {
     discover: async () => discover(db, c, await settings(db)),
     finder: async (p: any) => finderDiscovery(db, c, await settings(db), p.keyword),
-    "find-email": async (p: any) => findEmails(db, c, await settings(db), p.businessId),
+    "find-email": async (p: any) => discoverContacts(db, c, await settings(db), p.businessId),
+    "directory-discovery": async (p: any) => directoryDiscovery(db, c, await settings(db), p),
     "validate-email": async (p: any) => validateContact(db, c, p.contactId),
     "verify-location": async (p: any) =>
       verifyPlaceLocation(db, c, await settings(db), p.businessId),
@@ -55,13 +57,12 @@ export function handlers(db: Database, c: Config) {
     conversation: async (p: any) => conversation(db, c, await settings(db), p.messageId),
     event: async (p: any) => processEvent(db, c, await settings(db), p.eventId),
     gmail: async () => pollGmail(db, c),
-    notify: async (p: any) => telegram(c, p.text),
+    notify: async (p: any) => { await notify(db, c, p); await flushNotifications(db, c); },
+    notifications: async () => flushNotifications(db, c),
     report: async () => {
       const a = await analytics(db);
-      await telegram(
-        c,
-        `Daily client-agent report\nDiscovered today: ${a.today}\nQualified: ${a.qualified}\nSent (lifetime): ${a.sent}\nReplies (lifetime): ${a.replies}\nInterested: ${a.interested}\nMeetings: ${a.meetings}\nEstimated pipeline by currency/profile: ${a.regionalPipeline.map((x: any) => `${x.currency} ${x.minimum}–${x.maximum} (${x.pricing_profile})`).join("; ") || "none"}\nRecorded revenue: ${a.revenue.map((r: any) => `${r.currency} ${r.amount}`).join(", ") || "none"}\nEstimated API + AI spend (lifetime): $${a.cost.toFixed(3)}\nUncertain provider submissions: ${a.uncertain}`,
-      );
+      await notify(db, c, { type: "daily_report", text: `Daily client-agent report\nDiscovered today: ${a.today}\nQualified: ${a.qualified}\nSent (lifetime): ${a.sent}\nReplies (lifetime): ${a.replies}\nInterested: ${a.interested}\nMeetings: ${a.meetings}\nEstimated pipeline by currency/profile: ${a.regionalPipeline.map((x: any) => `${x.currency} ${x.minimum}–${x.maximum} (${x.pricing_profile})`).join("; ") || "none"}\nRecorded revenue: ${a.revenue.map((r: any) => `${r.currency} ${r.amount}`).join(", ") || "none"}\nEstimated API + AI spend (lifetime): $${a.cost.toFixed(3)}\nUncertain provider submissions: ${a.uncertain}` });
+      await flushNotifications(db, c);
     },
     retention: async () => {
       const s = await settings(db);
@@ -73,6 +74,8 @@ export function handlers(db: Database, c: Config) {
       ).rows;
       for (const x of expired) await deleteLead(db, c, x.id);
       await db.query("DELETE FROM sessions WHERE expires_at<now()");
+      await db.query("DELETE FROM operator_challenges WHERE expires_at<now()");
+      await db.query("DELETE FROM notification_deliveries WHERE created_at<now()-interval '30 days'");
       await db.query("DELETE FROM cache WHERE expires_at<now()");
       await db.query(
         "DELETE FROM ai_windows WHERE key NOT LIKE '%' || to_char(CURRENT_DATE,'YYYY-MM-DD') AND key NOT LIKE '%' || floor(extract(epoch FROM now())/60)::text",
@@ -97,6 +100,9 @@ export async function tick(db: Database, c: Config) {
     const now = Date.now();
     const minute = Math.floor(now / 60000);
     const day = new Date(now).toISOString().slice(0, 10);
+    await enqueue(tx, "notifications", {}, `notifications:${minute}`);
+    const stale = (await tx.query("DELETE FROM worker_health WHERE heartbeat<now()-interval '5 minutes' RETURNING id")).rows;
+    if (stale.length) await enqueue(tx, "notify", { type: "worker_failure", text: "A worker stopped reporting heartbeats. Expired job leases will recover automatically; ambiguous provider submissions require review." }, `worker-stale:${minute}`);
     for (const [location, zone] of Object.entries(s.timezones))
       await tx.query(
         "UPDATE businesses SET timezone=$2 WHERE timezone IS NULL AND (city||', '||country=$1 OR country=$1)",
@@ -105,7 +111,7 @@ export async function tick(db: Database, c: Config) {
     await enqueue(tx, "retention", {}, `retention:${day}`);
     await enqueue(tx, "report", {}, `report:${day}`, new Date(`${day}T18:00:00Z`));
     if (c.integrations.GMAIL_REFRESH_TOKEN) await enqueue(tx, "gmail", {}, `gmail:${minute}`);
-    if (!s.paused) {
+    if (!s.paused && !s.operation.emergencyStop) {
       for (const b of (
         await tx.query(
           "SELECT id FROM businesses WHERE location_verified=false AND source='google-places' LIMIT 5",
@@ -153,7 +159,7 @@ export async function tick(db: Database, c: Config) {
           { businessId: b.id },
           `research-retry:${b.id}:${Math.floor(now / 3600000)}`,
         );
-      if (s.mode !== "research") {
+      {
         const ready = (
           await tx.query(
             "SELECT id FROM messages WHERE direction='outbound' AND status='queued' LIMIT 100",
@@ -190,7 +196,7 @@ export async function activationCheck(db: Database, c: Config) {
   if (!p.name || !p.businessName || !p.bio || !p.postalAddress || !p.skills.length)
     errors.push("Complete developer identity, biography, postal address and skills");
   if (c.OUTBOUND_ENABLED !== "true" || c.DRY_RUN === "true")
-    errors.push("Set OUTBOUND_ENABLED=true and DRY_RUN=false in the server environment");
+    errors.push("Live outbound is disabled; use the explicit live operation control");
   if (!Object.values(s.countryPolicies).some((x) => x.enabled && x.reviewNote.length >= 10))
     errors.push("Review and enable at least one country policy");
   if (!s.senderVerified || !s.monitoredMailbox)

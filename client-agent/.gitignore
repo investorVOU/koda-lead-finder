@@ -8,3 +8,4 @@ coverage/
 backups/
 .tmp/
 supabase/.temp/
+searxng-settings.yml

@@ -31,6 +31,8 @@ export async function testDb(regional = true): Promise<Database> {
       ),
     );
   await p.exec("SET search_path=client_agent,public");
+  for (const name of ["20261205075345_production_operations.sql", "20261205082011_contact_pipeline.sql"])
+    await p.exec(await readFile(new URL(`../supabase/migrations/${name}`, import.meta.url), "utf8"));
   const query: Db["query"] = async (sql, args) => {
     if (!args && sql.includes(";")) {
       const result = await p.exec(sql);

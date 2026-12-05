@@ -101,10 +101,14 @@ export async function migrate(db: Database) {
     "supabase/migrations/20261205065844_regional_pricing.sql",
     "utf8",
   );
+  const operations = await readFile("supabase/migrations/20261205075345_production_operations.sql", "utf8");
+  const contacts = await readFile("supabase/migrations/20261205082011_contact_pipeline.sql", "utf8");
   await db.transaction(async (tx) => {
     await tx.query("SELECT pg_advisory_xact_lock(9012026)");
     await tx.query(sql);
     await tx.query(regional);
+    await tx.query(operations);
+    await tx.query(contacts);
     await tx.query("INSERT INTO settings(id,value) VALUES(true,$1) ON CONFLICT DO NOTHING", [
       JSON.stringify(defaults),
     ]);

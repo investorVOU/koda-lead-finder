@@ -22,5 +22,5 @@ writeFileSync(
   { mode: 0o600 },
 );
 console.log(
-  "Wrote ignored .env.render for import into BOTH Render services. Replace APP_URL with your final HTTPS URL. Privileged migration credentials and the initial owner password were excluded.",
+  "Wrote ignored .env.render for the single Render web service. Replace APP_URL with your final HTTPS URL. Privileged migration credentials and the initial owner password were excluded.",
 );

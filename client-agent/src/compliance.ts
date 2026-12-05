@@ -113,6 +113,7 @@ export async function eligible(
 ): Promise<Eligibility> {
   const policyDecision = await contactPolicy(db, c, s, lead, contact);
   if (!policyDecision.allowed) return policyDecision;
+  if (s.operation.emergencyStop || (s.operation.overrideEnvironment && (!s.operation.outboundEnabled || s.operation.dryRun))) return no("Live outbound is disabled", true);
   if (c.OUTBOUND_ENABLED !== "true" || c.DRY_RUN === "true")
     return no("Environment outbound activation is disabled");
   if (s.mode === "research" || !s.activated || s.paused)

@@ -886,3 +886,53 @@ button + button {
     max-width: 100%;
   }
 }
+/* Private integration and public-contact management */
+.integration-card {
+  margin-bottom: 14px;
+}
+.integration-card summary {
+  cursor: pointer;
+  padding: 8px 0;
+}
+.integration-card label,
+.integrations > section label {
+  display: block;
+  margin: 12px 0;
+}
+.integration-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 12px;
+  margin-top: 16px;
+}
+.integration-fields input {
+  min-width: 0;
+  flex: 1;
+}
+.integration-fields .toolbar {
+  flex-wrap: wrap;
+}
+.wrap-code {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  display: block;
+}
+.business-contacts {
+  min-width: 180px;
+  max-width: 320px;
+}
+.business-contacts > div {
+  margin-bottom: 8px;
+}
+.operation-controls details {
+  margin-top: 18px;
+}
+.operation-controls input {
+  max-width: 440px;
+  display: block;
+  margin: 10px 0;
+}
+.integrations.busy button {
+  pointer-events: none;
+  opacity: 0.65;
+}

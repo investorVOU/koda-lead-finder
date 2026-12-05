@@ -33,7 +33,7 @@ export const leadSchema = z.object({
   contacts: z
     .array(
       z.object({
-        channel: z.enum(["email", "phone", "whatsapp", "social"]),
+        channel: z.enum(["email", "phone", "whatsapp", "social", "contact_form"]),
         address: z.string().min(3).max(500),
         sourceUrl: z.string().url(),
         publicBusiness: z.boolean().default(false),
@@ -145,8 +145,9 @@ export async function ingest(db: Database, raw: unknown) {
       );
     if (created) {
       await activity(tx, "discovery", "Business discovered", id, { source: lead.source });
-      await enqueue(tx, "research", { businessId: id }, `research:${id}`);
       await enqueue(tx, "find-email", { businessId: id }, `find-email:${id}`);
+      await enqueue(tx, "research", { businessId: id }, `research:${id}`);
+      await tx.query("INSERT INTO contact_scrapes(business_id,state) VALUES($1,'pending') ON CONFLICT DO NOTHING", [id]);
     }
     return { id, created, conflict: false };
   });
@@ -166,5 +167,6 @@ export async function getLead(db: Db, id: string) {
       [id],
     )
   ).rows;
-  return { ...lead, contacts, audits, signals };
+  const scraping = (await db.query("SELECT * FROM contact_scrapes WHERE business_id=$1", [id])).rows[0] ?? null;
+  return { ...lead, contacts, audits, signals, scraping };
 }

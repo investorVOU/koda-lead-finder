@@ -30,11 +30,6 @@ const children = [
   ),
   spawn(
     process.execPath,
-    ["--import", "tsx", "--env-file-if-exists=.env", "--watch", "src/worker.ts"],
-    { stdio: "inherit", windowsHide: true, env },
-  ),
-  spawn(
-    process.execPath,
     [
       "node_modules/vite/bin/vite.js",
       "--host",
@@ -70,5 +65,5 @@ for (const child of children) {
 process.on("SIGINT", () => stop());
 process.on("SIGTERM", () => stop());
 console.log(
-  `Client agent: dashboard http://localhost:${uiPort}, API http://localhost:${apiPort}, durable worker started. Ctrl+C stops all three.`,
+  `Client agent: dashboard http://localhost:${uiPort}, API http://localhost:${apiPort} with integrated durable worker. Ctrl+C stops both processes.`,
 );

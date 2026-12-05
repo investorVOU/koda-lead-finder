@@ -4,6 +4,8 @@ import { activity, reserve, type Database } from "./db.js";
 import { crawl, apiJson, validateUrl } from "./network.js";
 import { getLead, normalizeContact } from "./leads.js";
 import { enqueue } from "./queue.js";
+import { publicPhones } from "./phones.js";
+import { isBusinessSocial } from "./contact-links.js";
 
 export type Finding = {
   id: string;
@@ -115,7 +117,7 @@ export function analyzeHtml(
             "www.instagram.com",
             "linkedin.com",
             "www.linkedin.com",
-          ].includes(u.hostname)
+          ].includes(u.hostname) && isBusinessSocial(u.href)
         )
           contacts.push({ channel: "social", address: u.href });
         if (u.origin === new URL(url).origin && !u.hash) links.push(u.href);
@@ -124,6 +126,7 @@ export function analyzeHtml(
       /* A visible malformed address is not a usable contact. */
     }
   });
+  for (const phone of publicPhones(text)) if (!contacts.some((ct) => ct.address === phone)) contacts.push({ channel: "phone", address: phone });
   return { findings, text, links: [...new Set(links)].slice(0, 12), contacts };
 }
 export function intentSignals(text: string, url: string, publishedAt: string | null = null) {

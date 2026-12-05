@@ -146,10 +146,10 @@ export async function qualify(db: Database, c: Config, s: Settings, businessId: 
     await enqueue(
       db,
       "notify",
-      { text: `High priority opportunity: ${lead.name}. Score ${result.score}.` },
+      { type: "high_quality_lead", score: result.score, text: `High priority opportunity: ${lead.name}. Score ${result.score}.` },
       `notify:qualified:${businessId}`,
     );
-  if (qualified && s.mode !== "research")
+  if (qualified)
     await enqueue(db, "compose", { businessId }, `compose:${businessId}`);
 }
 export function fallbackClassification(text: string): z.infer<typeof decisionSchema> {

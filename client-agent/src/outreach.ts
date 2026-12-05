@@ -28,7 +28,7 @@ export function initialText(lead: any, p: Profile, finding: Finding, service: st
 }
 export async function compose(db: Database, c: Config, s: Settings, businessId: string) {
   const lead = await getLead(db, businessId);
-  if (!lead || s.mode === "research" || s.paused || lead.score < s.minScore || lead.takeover)
+  if (!lead || s.paused || lead.score < s.minScore || lead.takeover)
     return;
   if (
     (

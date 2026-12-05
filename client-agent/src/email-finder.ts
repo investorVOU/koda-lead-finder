@@ -6,12 +6,14 @@ import { xlsxContacts } from "./xlsx.js";
 import Papa from "papaparse";
 import type { Config, Settings } from "./config.js";
 import { activity, profile, reserve, settings, type Database, type Db } from "./db.js";
-import { crawl, apiJson } from "./network.js";
+import { apiJson } from "./network.js";
 import { domain, ingest, leadSchema, normalizeContact } from "./leads.js";
 import { hash, seal, unseal, csvCell } from "./security.js";
 import { enqueue } from "./queue.js";
 import { contactPolicy } from "./compliance.js";
 import { selectedStrategy } from "./strategies.js";
+import { discoverContacts, relevantSearchResult, isDirectory } from "./contact-pipeline.js";
+import { searchBusinesses } from "./search.js";
 
 // Adapted from KodarAi's extractPublicBusinessEmail pure extraction logic.
 // Keep this package deployable without importing TanStack handlers or subscription gates.
@@ -145,66 +147,7 @@ export async function validateContact(db: Db, c: Config, contactId: string) {
   ]);
 }
 export async function findEmails(db: Database, c: Config, s: Settings, businessId: string) {
-  if (s.finder.paused || s.paused) return;
-  const lead = (await db.query("SELECT * FROM businesses WHERE id=$1", [businessId])).rows[0];
-  if (!lead?.website) return;
-  if (!(await reserve(db, "finder_pages", 1, s.finder.dailyPages))) return;
-  const cacheKey = `email-page:${hash(lead.website)}`;
-  let pages: { url: string; html: string }[] = [];
-  const cached = (
-    await db.query("SELECT value FROM cache WHERE key=$1 AND expires_at>now()", [cacheKey])
-  ).rows[0];
-  if (cached) pages = JSON.parse(unseal(cached.value, c.ENCRYPTION_KEY));
-  else {
-    const first = await crawl(lead.website);
-    if (first.status !== 200) return;
-    pages.push({ url: first.url, html: first.text });
-    const $ = cheerio.load(first.text);
-    const links = new Set<string>();
-    $("a[href]").each((_i, el) => {
-      try {
-        const u = new URL($(el).attr("href")!, first.url);
-        if (
-          u.origin === new URL(first.url).origin &&
-          /contact|about|career|jobs|team/i.test(u.pathname)
-        )
-          links.add(u.href);
-      } catch {}
-    });
-    for (const url of [...links].slice(0, 4)) {
-      if (!(await reserve(db, "finder_pages", 1, s.finder.dailyPages))) break;
-      try {
-        const page = await crawl(url);
-        if (page.status === 200) pages.push({ url: page.url, html: page.text });
-      } catch {}
-    }
-    // Store extracted contact evidence only, never an indefinite cache of complete websites.
-    const reduced = pages.map((p) => ({
-      url: p.url,
-      html: extractEmails(p.html, p.url)
-        .map((x) => `<a href="mailto:${x.address}">${x.address}</a>`)
-        .join(""),
-    }));
-    await db.query(
-      "INSERT INTO cache(key,value,expires_at) VALUES($1,$2,now()+interval '1 day') ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,expires_at=EXCLUDED.expires_at",
-      [cacheKey, seal(JSON.stringify(reduced), c.ENCRYPTION_KEY)],
-    );
-  }
-  let count = 0;
-  for (const page of pages)
-    for (const email of extractEmails(page.html, page.url)) {
-      const result = await db.query(
-        "INSERT INTO contacts(business_id,channel,address,source_url,public_business) VALUES($1,'email',$2,$3,true) ON CONFLICT(channel,address) DO UPDATE SET address=EXCLUDED.address RETURNING id",
-        [businessId, email.address, email.sourceUrl],
-      );
-      if (result.rows[0]) {
-        await validateContact(db, c, result.rows[0].id);
-        count++;
-      }
-    }
-  await activity(db, "email-finder", "Public business email discovery completed", businessId, {
-    contacts: count,
-  });
+  return discoverContacts(db, c, s, businessId);
 }
 export async function finderDiscovery(db: Database, c: Config, s: Settings, keyword?: string) {
   if (s.paused || s.finder.paused) return;
@@ -223,7 +166,7 @@ export async function finderDiscovery(db: Database, c: Config, s: Settings, keyw
   const query = [industry, city, country, key, service].filter(Boolean).join(" ");
   const sources = [
     ...(s.finder.searxngEnabled && c.integrations.SEARXNG_URL ? ["searxng"] : []),
-    ...(s.finder.osmEnabled && s.finder.osmAreas.length ? ["osm"] : []),
+    ...(s.finder.osmEnabled && s.finder.osmAreas.length && c.integrations.INTEGRATION_OVERPASS_ENABLED !== "false" ? ["osm"] : []),
   ];
   const source = sources.length ? sources[cursor.index % sources.length] : null;
   const run = (
@@ -235,42 +178,21 @@ export async function finderDiscovery(db: Database, c: Config, s: Settings, keyw
   let businesses = 0;
   try {
     if (source === "searxng") {
-      const cacheKey = `search:${hash(query)}`;
-      const cached = (
-        await db.query("SELECT value FROM cache WHERE key=$1 AND expires_at>now()", [cacheKey])
-      ).rows[0];
-      const data = cached
-        ? JSON.parse(unseal(cached.value, c.ENCRYPTION_KEY))
-        : await apiJson(
-            `${c.integrations.SEARXNG_URL!.replace(/\/$/, "")}/search?q=${encodeURIComponent(query)}&format=json`,
-          );
-      if (!cached)
-        await db.query(
-          "INSERT INTO cache(key,value,expires_at) VALUES($1,$2,now()+interval '1 day') ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,expires_at=EXCLUDED.expires_at",
-          [cacheKey, seal(JSON.stringify(data), c.ENCRYPTION_KEY)],
-        );
-      for (const r of (data.results ?? []).slice(0, 15)) {
+      const data = await searchBusinesses(db, c, query);
+      const ranked = [...data.results].sort((a: any, b: any) => Number(b.engines.includes("kodarai places")) - Number(a.engines.includes("kodarai places")));
+      for (const r of ranked.filter((r: any) => relevantSearchResult(r, country, city, industry)).slice(0, Math.max(1, Math.min(20, Number(c.integrations.SEARXNG_RESULTS_PER_QUERY ?? 10))))) {
         if (!(await reserve(db, "discovery", 1, s.dailyDiscovery))) break;
-        if (
-          region &&
-          !(await reserve(db, `discovery:strategy:${region.id}`, 1, region.dailyDiscovery))
-        )
-          break;
-        const parsed = leadSchema.safeParse({
-          name: String(r.title).slice(0, 200),
-          website: r.url,
-          country,
-          city,
-          industry,
-          description: String(r.content ?? "").slice(0, 6000),
-          source: "searxng",
-          sourceUrl: r.url,
-          strategyId: region?.id ?? null,
-        });
-        if (parsed.success) {
-          const result = await ingest(db, parsed.data);
-          if (result.created) businesses++;
+        if (region && !(await reserve(db, `discovery:strategy:${region.id}`, 1, region.dailyDiscovery))) break;
+        if (isDirectory(r.url)) {
+          await enqueue(db, "directory-discovery", { url: r.url, country, city, industry }, `directory:${hash(r.url)}:${Math.floor(Date.now()/86400000)}`);
+          continue;
         }
+        const parsed = leadSchema.safeParse({ name: String(r.title).split(/[|–—]/)[0].trim().slice(0, 200), website: r.url, country, city, industry,
+          description: String(r.content ?? "").slice(0, 6000), source: "searxng", sourceUrl: r.url, strategyId: region?.id ?? null,
+          attribution: `Search via SearXNG; upstream: ${r.engines.join(", ")}`,
+          sourceExpiresAt: r.engines.includes("kodarai places") ? new Date(Date.now()+29*86400000).toISOString() : null,
+        });
+        if (parsed.success) { const result = await ingest(db, parsed.data); if (result.created) businesses++; }
       }
     } else if (source === "osm") {
       const area = s.finder.osmAreas[cursor.index % s.finder.osmAreas.length];
@@ -364,15 +286,18 @@ export async function finderDiscovery(db: Database, c: Config, s: Settings, keyw
     );
   } catch (error) {
     await db.query("UPDATE finder_runs SET state='failed',finished_at=now() WHERE id=$1", [run.id]);
-    throw error;
+    await activity(db, "discovery", "Discovery source failed; advancing to the next configured source", null, { source });
+    void error;
   }
   cursor.index++;
   await db.query(
     "INSERT INTO cursors(key,value) VALUES('finder',$1) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value",
     [JSON.stringify(cursor)],
   );
+  if (source === "searxng" && sources.includes("osm")) await enqueue(db, "finder", {}, `finder-fallback:${run.id}`, new Date(Date.now()+1000));
 }
 export const contactFilterSchema = z.object({
+  channel: z.enum(["email", "phone", "whatsapp", "social", "contact_form", "all"]).default("email"),
   search: z.string().max(200).default(""),
   country: z.string().max(100).default(""),
   industry: z.string().max(100).default(""),
@@ -386,15 +311,16 @@ export async function contactRows(db: Db, c: Config, filter: unknown) {
   const rows = (
     await db.query(
       `SELECT c.*,b.name,b.website,b.country,b.city,b.industry,b.score,b.stage,b.takeover,b.contacted_channel,b.timezone,b.opportunity,b.source,b.source_attribution,b.estimated_min,b.estimated_max,b.estimate_currency,b.pricing_profile_id,b.recommended_service_id,b.estimation_confidence,b.location_verified,b.id AS business_id,
-    (SELECT address FROM contacts pc WHERE pc.business_id=b.id AND pc.channel='phone' LIMIT 1) AS phone
-    FROM contacts c JOIN businesses b ON c.business_id=b.id WHERE c.channel='email' AND (c.address ILIKE $1 OR b.name ILIKE $1)
+    (SELECT address FROM contacts pc WHERE pc.business_id=b.id AND pc.channel='phone' LIMIT 1) AS phone,
+    COALESCE((SELECT jsonb_agg(jsonb_build_object('url',ce.source_url,'method',ce.method,'discoveredAt',ce.discovered_at)) FROM contact_evidence ce WHERE ce.contact_id=c.id),'[]'::jsonb) AS provenance
+    FROM contacts c JOIN businesses b ON c.business_id=b.id WHERE ($5='all' OR c.channel=$5) AND (c.address ILIKE $1 OR b.name ILIKE $1)
     AND ($2='' OR b.country=$2) AND ($3='' OR b.industry=$3) AND ($4::uuid[] IS NULL OR c.id=ANY($4)) ORDER BY b.score DESC,c.discovered_at DESC LIMIT 10000`,
-      [`%${f.search}%`, f.country, f.industry, f.ids ?? null],
+      [`%${f.search}%`, f.country, f.industry, f.ids ?? null, f.channel],
     )
   ).rows;
   const output = [];
   for (const r of rows) {
-    const decision = await contactPolicy(db, c, s, { ...r, id: r.business_id }, r);
+    const decision = ["email", "whatsapp"].includes(r.channel) ? await contactPolicy(db, c, s, { ...r, id: r.business_id }, r) : { allowed: false, reason: "Research contact; automatic communication is not supported for this channel" };
     if (f.scope === "eligible" && !decision.allowed) continue;
     output.push({
       ...r,
@@ -414,7 +340,9 @@ export async function exportContacts(rows: any[], format: "csv" | "xlsx" | "txt"
     };
   const data = rows.map((r) => ({
     business: r.name,
-    email: r.address,
+    channel: r.channel ?? "email",
+    address: r.address,
+    email: !r.channel || r.channel === "email" ? r.address : "",
     website: r.website ?? "",
     phone: r.phone ?? "",
     country: r.country,
@@ -422,6 +350,7 @@ export async function exportContacts(rows: any[], format: "csv" | "xlsx" | "txt"
     industry: r.industry,
     source: r.source,
     sourceUrl: r.source_url,
+    provenance: JSON.stringify(r.provenance ?? [{ url: r.source_url, method: "public-source" }]),
     attribution: r.source_attribution,
     discoveredAt: new Date(r.discovered_at).toISOString(),
     syntaxValid: r.validation?.syntax ?? false,

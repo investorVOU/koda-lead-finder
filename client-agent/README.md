@@ -38,16 +38,10 @@ npm run build
 npm start
 ```
 
-In a second terminal, from `client-agent`:
-
-```powershell
-npm run worker
-```
-
 Open **http://localhost:4310** and sign in with the password chosen during setup. For UI hot
-reload run `npm run dev:ui` and open http://localhost:5174; use `npm run dev` and
-`npm run worker:dev` in separate terminals if you prefer individual processes. `npm run dev`
-starts all three. Use `localhost`, not a different loopback hostname,
+reload run `npm run dev` (API with integrated worker plus Vite), normally on http://localhost:5174.
+The server starts its worker automatically; `npm run worker` is an optional advanced deployment
+with `INTEGRATED_WORKER=false` on the server. Use `localhost`, not a different loopback hostname,
 so the configured origin and session cookies match.
 
 `npm run setup` creates an ignored `.env`, generates separate session/encryption secrets and
@@ -55,7 +49,8 @@ copies available Groq, Resend and other approved provider credentials from Kodar
 `.env` without displaying them. It never imports the parent application's auth/session keys or
 outbound activation flags. Local execution also supports read-only fallback to the parent
 environment. Nonempty client-agent environment variables take precedence. An independent
-Docker/cloud deployment needs those provider secrets in its own environment.
+Docker/cloud deployment can use encrypted database integration settings configured after login.
+Saved values override environment fallbacks; disabled integrations cannot use fallback credentials.
 
 No `DATABASE_URL` was present in the inspected parent environment. The authorized checkout
 configuration reused KodarAi's existing database connection and generated a restricted role.
@@ -73,6 +68,13 @@ the private `client_agent` schema must remain outside exposed Data API schemas.
 - Native Email Finder: public role/organization email extraction, contact-page crawling,
   DNS/MX checks and caching, search and filters, bulk selection, clipboard actions, import,
   duplicate prevention, scheduled runs and discovery history.
+- One supervised production container with private pinned SearXNG, Fastify/React and integrated
+  durable worker. Search-to-contact extraction requires no Groq; all public contact channels,
+  source pages and scraping progress appear in Businesses/Leads and Contacts.
+- Settings → Integrations with encrypted, live credential updates, connection/search tests,
+  webhook URLs, setup guides, guided Telegram owner pairing and optional Gmail OAuth setup.
+- Free manual WhatsApp message preparation, public phone normalization, wa.me links, outcome
+  tracking and suppression; official Cloud API remains independently configurable.
 - Research versus communication-eligible CSV, XLSX, TXT and JSON exports. Structured exports
   include source, date, validation, opportunity evidence, eligibility and attribution. XLSX is
   a real SpreadsheetML workbook with string cells, a frozen header and filters.
@@ -98,8 +100,8 @@ the private `client_agent` schema must remain outside exposed Data API schemas.
 
 1. Complete your professional identity, biography, skills, services, portfolio and postal address.
 2. Choose target countries/industries, keywords and a permitted discovery source. Paid lead
-   subscriptions are optional. Configure your own SearXNG instance or import a KodarAi contact
-   export to begin without a commercial search API.
+   subscriptions are optional. Docker bundles SearXNG; its default Mwmbl API has limited regional
+   coverage. Optional existing Places API access is budgeted. Imports remain available.
 3. Review country policies in Settings. Example shape (only use a basis you have reviewed):
 
    ```json
@@ -111,10 +113,10 @@ the private `client_agent` schema must remain outside exposed Data API schemas.
 5. Record genuine channel eligibility evidence for each contact, including evidence URL.
    Set the recipient's IANA timezone. Domain/MX validity does not establish mailbox existence
    or recipient consent. The agent never sends verification probes.
-6. Select autonomous mode and save it. When ready, set `OUTBOUND_ENABLED=true` and
-   `DRY_RUN=false` on **both** web and worker services, restart them, then use the explicit
-   activation control in Settings. Limits and eligibility are rechecked immediately before
-   every provider submission. Activation is stored in the database.
+6. Use the dashboard operating controls to start research or dry run. When ready, type
+   `ENABLE LIVE OUTBOUND` to activate eligible autonomous communication. Settings persist in
+   PostgreSQL and take effect without redeployment. Limits and eligibility are rechecked
+   immediately before every provider submission. Emergency stop revokes activation.
 
 The agent will not send through Resend to unsolicited cold contacts. Its current policy
 prohibits that use. Brevo/Gmail adapters are also deliberately opt-in-only in this installation.
@@ -147,6 +149,8 @@ PostgreSQL across restarts rather than being silently discarded.
 
 - [Architecture and repository reuse](docs/ARCHITECTURE.md)
 - [Deployment, DNS, webhooks, backup and recovery](docs/OPERATIONS.md)
+- [Exact Render deployment settings](OPERATIONS.md)
+- [Combined image and real-source verification](docs/PRODUCTION_VERIFICATION.md)
 - [Provider policies, free tiers and cost estimates](docs/PROVIDERS.md)
 - [Implementation checklist and limitations](docs/IMPLEMENTATION.md)
 - [Regional pricing, scope, proposals and multi-currency analytics](docs/REGIONAL_PRICING.md)
