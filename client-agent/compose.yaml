@@ -1,0 +1,58 @@
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: client_agent
+      POSTGRES_USER: client_agent
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run npm run setup or set a strong POSTGRES_PASSWORD}
+    ports: ["127.0.0.1:5433:5432"]
+    volumes: ["agent-db:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U client_agent -d client_agent"]
+      interval: 5s
+      retries: 10
+    restart: unless-stopped
+  migrate:
+    build: .
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://client_agent:${POSTGRES_PASSWORD}@db:5432/client_agent
+      NODE_ENV: development
+    command: ["node", "dist/server/migrate.js"]
+    depends_on:
+      db: { condition: service_healthy }
+  web:
+    build: .
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://client_agent:${POSTGRES_PASSWORD}@db:5432/client_agent
+      HOST: 0.0.0.0
+      NODE_ENV: ${NODE_ENV:-development}
+    ports: ["127.0.0.1:4310:4310"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    restart: unless-stopped
+  worker:
+    build: .
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://client_agent:${POSTGRES_PASSWORD}@db:5432/client_agent
+      NODE_ENV: ${NODE_ENV:-development}
+    command: ["node", "dist/server/worker.js"]
+    healthcheck:
+      test: ["CMD", "node", "dist/server/worker-check.js"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    restart: unless-stopped
+  searxng:
+    image: searxng/searxng:latest
+    profiles: ["search"]
+    environment:
+      SEARXNG_SECRET: ${SESSION_SECRET}
+    volumes: ["./config/searxng.yml:/etc/searxng/settings.yml:ro"]
+    restart: unless-stopped
+volumes:
+  agent-db:

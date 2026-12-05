@@ -1,0 +1,11 @@
+SET search_path TO client_agent, public;
+ALTER TABLE contacts ADD COLUMN IF NOT EXISTS validation jsonb NOT NULL DEFAULT '{}';
+ALTER TABLE contacts ADD COLUMN IF NOT EXISTS validated_at timestamptz;
+ALTER TABLE contacts ADD COLUMN IF NOT EXISTS discovered_at timestamptz NOT NULL DEFAULT now();
+CREATE TABLE IF NOT EXISTS cache (key text PRIMARY KEY, value text NOT NULL, expires_at timestamptz NOT NULL);
+CREATE INDEX IF NOT EXISTS cache_expiry ON cache(expires_at);
+CREATE TABLE IF NOT EXISTS ai_windows (key text PRIMARY KEY, requests integer NOT NULL DEFAULT 0, tokens integer NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS finder_runs (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), query text NOT NULL, source text NOT NULL, state text NOT NULL DEFAULT 'running', businesses integer NOT NULL DEFAULT 0, contacts integer NOT NULL DEFAULT 0, created_at timestamptz NOT NULL DEFAULT now(), finished_at timestamptz);
+ALTER TABLE cache ENABLE ROW LEVEL SECURITY;
+ALTER TABLE ai_windows ENABLE ROW LEVEL SECURITY;
+ALTER TABLE finder_runs ENABLE ROW LEVEL SECURITY;
