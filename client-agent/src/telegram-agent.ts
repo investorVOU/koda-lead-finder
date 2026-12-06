@@ -53,12 +53,14 @@ export function telegramSyncKey(c: Config) {
 export async function syncTelegramCommands(db: Db, c: Config) {
   const e = c.integrations;
   if (!e.TELEGRAM_BOT_TOKEN || !e.TELEGRAM_CHAT_ID || !e.TELEGRAM_USER_IDS) return;
+  const chatId = Number(e.TELEGRAM_CHAT_ID);
+  if (!Number.isSafeInteger(chatId) || chatId === 0) throw new Error("Telegram chat ID must be a valid numeric ID");
   await telegramApi(c, "setMyCommands", {
     commands: telegramCommands,
-    scope: { type: "chat", chat_id: e.TELEGRAM_CHAT_ID },
+    scope: { type: "chat", chat_id: chatId },
   });
-  await telegramApi(c, "setChatMenuButton", {
-    chat_id: e.TELEGRAM_CHAT_ID,
+  if (chatId > 0) await telegramApi(c, "setChatMenuButton", {
+    chat_id: chatId,
     menu_button: { type: "commands" },
   });
   await db.query(

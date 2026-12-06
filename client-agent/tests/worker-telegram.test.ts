@@ -166,7 +166,7 @@ test("Telegram registers the owner command menu and only authorized operators ca
   };
   try {
     await syncTelegramCommands(db, c);
-    assert.equal(calls[0].body.scope.chat_id, "123");
+    assert.equal(calls[0].body.scope.chat_id, 123);
     assert.equal(calls[0].body.commands.length, telegramCommands.length);
     await telegramCommand(db, c, { ...message("/status"), userId: "intruder" });
     assert.equal(calls.length, 2);
