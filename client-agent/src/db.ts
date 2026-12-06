@@ -18,7 +18,7 @@ export function connect(url: string): Database {
   const ca = supabase ? readFileSync("config/supabase-ca.crt", "utf8") : undefined;
   const pool = new pg.Pool({
     connectionString: url,
-    max: 6,
+    max: Math.max(2, Math.min(10, Number(process.env.DATABASE_POOL_MAX) || 4)),
     options: "-c search_path=client_agent,public",
     ssl: supabase ? { rejectUnauthorized: true, ca } : undefined,
     connectionTimeoutMillis: 15000,
@@ -101,14 +101,22 @@ export async function migrate(db: Database) {
     "supabase/migrations/20261205065844_regional_pricing.sql",
     "utf8",
   );
-  const operations = await readFile("supabase/migrations/20261205075345_production_operations.sql", "utf8");
-  const contacts = await readFile("supabase/migrations/20261205082011_contact_pipeline.sql", "utf8");
+  const operations = await readFile(
+    "supabase/migrations/20261205075345_production_operations.sql",
+    "utf8",
+  );
+  const contacts = await readFile(
+    "supabase/migrations/20261205082011_contact_pipeline.sql",
+    "utf8",
+  );
+  const workers = await readFile("supabase/migrations/20261206145019_worker_lifecycle.sql", "utf8");
   await db.transaction(async (tx) => {
     await tx.query("SELECT pg_advisory_xact_lock(9012026)");
     await tx.query(sql);
     await tx.query(regional);
     await tx.query(operations);
     await tx.query(contacts);
+    await tx.query(workers);
     await tx.query("INSERT INTO settings(id,value) VALUES(true,$1) ON CONFLICT DO NOTHING", [
       JSON.stringify(defaults),
     ]);

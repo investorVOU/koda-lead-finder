@@ -10,9 +10,11 @@ import { operatingState, setOperation } from "./operations.js";
 import { sendEmail, sendWhatsApp } from "./providers.js";
 import { apiJson } from "./network.js";
 import { searchBusinesses, searchHealth } from "./search.js";
+import { syncTelegramCommands } from "./telegram-agent.js";
 
 const session = (req: any) => req.session.digest as string;
 export function integrationApi(app: FastifyInstance, db: Database, base: Config) {
+  app.post("/api/integrations/telegram/commands", async () => { await syncTelegramCommands(db, await runtimeConfig(db, base)); return { ok: true, detail: "Telegram command menu refreshed for the authorized owner chat." }; });
   app.get("/api/integrations/searxng/health", async () =>
     searchHealth(db, await runtimeConfig(db, base)),
   );
@@ -166,6 +168,7 @@ export function integrationApi(app: FastifyInstance, db: Database, base: Config)
       TELEGRAM_WEBHOOK_SECRET: secret,
     });
     const fresh = await runtimeConfig(db, base);
+    await syncTelegramCommands(db, fresh);
     await telegramApi(fresh, "setWebhook", {
       url: `${base.APP_URL}/api/webhooks/telegram`,
       secret_token: secret,

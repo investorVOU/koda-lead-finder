@@ -21,6 +21,12 @@ const emailPattern =
   /[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?(?:\.[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?)+/gi;
 const role =
   /^(info|hello|contact|sales|support|enquir(?:y|ies)|admin|office|team|business|service|bookings?|appointments?|careers|jobs|hr|recruitment|projects|partnerships|marketing)([._+-].*)?$/i;
+export function visibleBusinessText($: cheerio.CheerioAPI) {
+  const body = $("body").clone();
+  body.find("br,hr").replaceWith(" ");
+  body.find("p,div,a,li,section,header,footer,address,h1,h2,h3,h4,h5,h6,td,tr").append(" ");
+  return body.text().replace(/\s+/g, " ").trim();
+}
 export function extractEmails(html: string, url: string) {
   const $ = cheerio.load(html);
   const organizationEmails = new Set<string>();
@@ -38,7 +44,7 @@ export function extractEmails(html: string, url: string) {
   });
   $("script,style,noscript,svg").remove();
   const candidates = new Set<string>();
-  for (const m of $("body").text().matchAll(emailPattern)) candidates.add(m[0].toLowerCase());
+  for (const m of visibleBusinessText($).matchAll(emailPattern)) candidates.add(m[0].toLowerCase());
   $('a[href^="mailto:"]').each((_i, el) => {
     try {
       const value = decodeURIComponent($(el).attr("href")!.slice(7).split("?")[0]);
@@ -149,7 +155,7 @@ export async function validateContact(db: Db, c: Config, contactId: string) {
 export async function findEmails(db: Database, c: Config, s: Settings, businessId: string) {
   return discoverContacts(db, c, s, businessId);
 }
-export async function finderDiscovery(db: Database, c: Config, s: Settings, keyword?: string) {
+export async function finderDiscovery(db: Database, c: Config, s: Settings, keyword?: string, target?: { country: string; city: string; industry: string }) {
   if (s.paused || s.finder.paused) return;
   const cursor = (await db.query("SELECT value FROM cursors WHERE key='finder'")).rows[0]
     ?.value ?? { index: 0 };
@@ -157,9 +163,9 @@ export async function finderDiscovery(db: Database, c: Config, s: Settings, keyw
   const countries = region?.countries ?? s.countries;
   const industries = region?.industries ?? s.industries;
   const cities = region?.cities ?? s.cities;
-  const country = countries[cursor.index % countries.length];
-  const industry = industries[Math.floor(cursor.index / countries.length) % industries.length];
-  const city = cities.length ? cities[cursor.index % cities.length] : "";
+  const country = target?.country ?? countries[cursor.index % countries.length];
+  const industry = target?.industry ?? industries[Math.floor(cursor.index / countries.length) % industries.length];
+  const city = target?.city ?? (cities.length ? cities[cursor.index % cities.length] : "");
   const key =
     keyword ?? s.finder.keywords[cursor.index % Math.max(1, s.finder.keywords.length)] ?? "";
   const service = s.finder.services[cursor.index % Math.max(1, s.finder.services.length)] ?? "";

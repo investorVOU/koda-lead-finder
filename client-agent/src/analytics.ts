@@ -35,7 +35,7 @@ export async function analytics(db: Db) {
     count(*) FILTER(WHERE score>=70)::int qualified FROM businesses GROUP BY country,industry,opportunity->>'service' ORDER BY businesses DESC LIMIT 100`)
   ).rows;
   const health = (
-    await db.query("SELECT *,heartbeat>now()-interval '90 seconds' AS healthy FROM worker_health")
+    await db.query("SELECT *,((status='running' OR status='legacy') AND heartbeat>now()-interval '90 seconds') AS healthy FROM worker_health")
   ).rows;
   const spend = (await db.query("SELECT kind,amount::float FROM budgets WHERE day=CURRENT_DATE"))
     .rows;

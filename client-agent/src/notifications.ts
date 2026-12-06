@@ -35,6 +35,9 @@ export async function flushNotifications(db: Database, c: Config) {
     return;
   await db.transaction(async (tx) => {
     await tx.query("SELECT pg_advisory_xact_lock(9012034)");
+    await tx.query(
+      "UPDATE notification_deliveries SET status='expired' WHERE status='pending' AND kind IN ('worker_failure','worker_recovery') AND created_at<now()-interval '15 minutes'",
+    );
     const cursor = (await tx.query("SELECT value FROM cursors WHERE key='notification-last'"))
       .rows[0]?.value;
     if (cursor?.at && Date.now() - Number(cursor.at) < s.notifications.frequencyMinutes * 60000)

@@ -5,10 +5,12 @@ import { startWorker } from "./worker-runtime.js";
 import { startSelfCheck } from "./self-check.js";
 const config = loadConfig();
 const db = connect(config.DATABASE_URL);
-const app = await buildApp(db, config);
+const runtime: { worker?: ReturnType<typeof startWorker> } = {};
+const app = await buildApp(db, config, true, () => runtime.worker?.snapshot());
 await app.listen({ host: config.HOST, port: config.PORT });
 console.log(`Private client-agent listening on port ${config.PORT}`);
 const worker = config.integrations.INTEGRATED_WORKER === "false" ? undefined : startWorker(db, config);
+runtime.worker = worker;
 const stopSelfCheck = startSelfCheck(db, config);
 let stopping = false;
 async function stop() {
@@ -23,3 +25,14 @@ async function stop() {
 }
 process.once("SIGTERM", () => void stop());
 process.once("SIGINT", () => void stop());
+void worker?.done.then(
+  () => {
+    if (!stopping) {
+      console.error("Worker loop exited unexpectedly");
+      process.exit(1);
+    }
+  },
+  () => {
+    if (!stopping) process.exit(1);
+  },
+);

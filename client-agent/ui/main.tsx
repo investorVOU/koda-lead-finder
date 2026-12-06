@@ -5,6 +5,7 @@ import "./style.css";
 import { RegionalPricing, ProspectPricing, RegionalMetrics } from "./regional";
 import { Integrations, OperationControls } from "./integrations";
 import { Contacts, BusinessContacts, ManualWhatsApp } from "./contacts";
+import { Diagnostics } from "./diagnostics";
 
 const pages = [
   "Overview",
@@ -127,7 +128,17 @@ function Login({ onLogin }: { onLogin: () => void }) {
 }
 function App() {
   const [signed, setSigned] = useState<boolean | null>(null);
-  const [page, setPage] = useState("Overview");
+  const [page, setPage] = useState(() => {
+    const query = new URLSearchParams(location.search);
+    if (query.has("gmail_setup")) return "Settings";
+    const requested = query.get("page") ?? "Overview";
+    return pages.includes(requested) ? requested : "Overview";
+  });
+  useEffect(() => {
+    const url = new URL(location.href);
+    url.searchParams.set("page", page);
+    history.replaceState(null, "", url);
+  }, [page]);
   const [state, setState] = useState<any>(null);
   const [metrics, setMetrics] = useState<any>(null);
   const [leads, setLeads] = useState<any[]>([]);
@@ -242,8 +253,14 @@ function App() {
                 setSelected(null);
               }}
             >
-              <span aria-hidden="true">{["O", "@", "L", ">", "I", "P", "T", "R", "S"][i]}</span>
-              {name}
+              <span aria-hidden="true">
+                {["O", "@", "C", "L", ">", "I", "P", "T", "R", "S"][i]}
+              </span>
+              {name === "Leads"
+                ? "Businesses"
+                : name === "Opportunities"
+                  ? "Qualified Leads"
+                  : name}
             </button>
           ))}
         </nav>
@@ -274,6 +291,14 @@ function App() {
             <h1>{page}</h1>
           </div>
           <div className="toolbar">
+            <button
+              onClick={() => {
+                setSelected(null);
+                setPage("Settings");
+              }}
+            >
+              Settings &amp; integrations
+            </button>
             <Badge good={metrics.health.some((x: any) => x.healthy)}>
               {metrics.health.some((x: any) => x.healthy) ? "Worker online" : "Worker offline"}
             </Badge>
@@ -1652,12 +1677,32 @@ function Settings({ state, act }: { state: any; act: any }) {
   const [integrations, setIntegrations] = useState(
     !!new URLSearchParams(location.search).get("gmail_setup"),
   );
+  const [diagnostics, setDiagnostics] = useState(false);
+  if (diagnostics)
+    return (
+      <>
+        <div className="tabs">
+          <button onClick={() => setDiagnostics(false)}>General settings</button>
+          <button
+            onClick={() => {
+              setDiagnostics(false);
+              setIntegrations(true);
+            }}
+          >
+            Integrations
+          </button>
+          <button className="active">Diagnostics</button>
+        </div>
+        <Diagnostics />
+      </>
+    );
   if (integrations)
     return (
       <>
         <div className="tabs">
           <button onClick={() => setIntegrations(false)}>General settings</button>
           <button className="active">Integrations</button>
+          <button onClick={() => setDiagnostics(true)}>Diagnostics</button>
         </div>
         <Integrations state={state} act={act} />
       </>
@@ -1667,6 +1712,7 @@ function Settings({ state, act }: { state: any; act: any }) {
       <div className="tabs">
         <button className="active">General settings</button>
         <button onClick={() => setIntegrations(true)}>Integrations</button>
+        <button onClick={() => setDiagnostics(true)}>Diagnostics</button>
       </div>
       <OperationControls act={act} />
       <div className="two-col">

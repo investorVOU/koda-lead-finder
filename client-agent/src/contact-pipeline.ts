@@ -4,7 +4,7 @@ import type { CountryCode } from "libphonenumber-js";
 import type { Config, Settings } from "./config.js";
 import { activity, reserve, type Database } from "./db.js";
 import { crawl } from "./network.js";
-import { extractEmails, validateContact } from "./email-finder.js";
+import { extractEmails, validateContact, visibleBusinessText } from "./email-finder.js";
 import { normalizePhone, publicPhones } from "./phones.js";
 import { domain, ingest } from "./leads.js";
 import { enqueue } from "./queue.js";
@@ -140,7 +140,7 @@ export function parsePublicContacts(html: string, url: string, verifiedCountry?:
     } catch {}
   });
   $("script,style,noscript,svg").remove();
-  const text = $("body").text().replace(/\s+/g, " ").slice(0, 50000);
+  const text = visibleBusinessText($).slice(0, 50000);
   for (const phone of publicPhones(text, code)) add("phone", phone, "visible-business-page");
   $("form").each((_i, el) => {
     const form = $(el);

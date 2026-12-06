@@ -447,6 +447,7 @@ test("interrupted sending becomes uncertain before the recovered send job runs",
   await db.query("UPDATE jobs SET lease_until=now()-interval '1 second'");
   await recover(db);
   assert.equal((await db.query("SELECT status FROM messages")).rows[0].status, "uncertain");
+  assert.equal((await db.query("SELECT state FROM jobs")).rows[0].state, "dead");
 });
 test("provider health pauses on complaint without automatically increasing limits", async () => {
   await db.query(

@@ -129,6 +129,7 @@ strong {
   padding: 30px 19px;
   display: flex;
   flex-direction: column;
+  overflow-y: auto;
 }
 .brand {
   display: flex;
@@ -185,6 +186,7 @@ nav {
   display: flex;
   flex-direction: column;
   gap: 5px;
+  flex-shrink: 0;
 }
 nav button {
   display: flex;

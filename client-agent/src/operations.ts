@@ -38,7 +38,7 @@ export async function operatingState(db: Database, base: Config) {
     source: s.operation.overrideEnvironment ? "database" : "environment fallback",
     worker: (
       await db.query(
-        "SELECT id,heartbeat,heartbeat>now()-interval '60 seconds' AS healthy FROM worker_health ORDER BY heartbeat DESC LIMIT 10",
+        "SELECT id,heartbeat,status,(status='running' AND heartbeat>now()-interval '90 seconds') AS healthy FROM worker_health ORDER BY heartbeat DESC LIMIT 10",
       )
     ).rows,
     activationErrors: await activationCheck(db, {
@@ -60,6 +60,11 @@ export async function setOperation(db: Database, base: Config, input: unknown) {
     await tx.query("SELECT value FROM settings WHERE id=true FOR UPDATE");
     const s = await settings(tx);
     if (action === "live") {
+      if (base.integrations.OUTBOUND_HARD_DISABLED === "true")
+        throw Object.assign(
+          new Error("Outbound is hard-disabled by this host's verification configuration"),
+          { statusCode: 400 },
+        );
       if (confirmation !== "ENABLE LIVE OUTBOUND")
         throw Object.assign(
           new Error(

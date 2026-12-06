@@ -28,23 +28,26 @@ export async function runtimeConfig(db: Db, base: Config): Promise<Config> {
     }
   }
   const op = s.operation;
+  const hardDisabled = base.integrations.OUTBOUND_HARD_DISABLED === "true";
   return {
     ...base,
     integrations: e,
-    OUTBOUND_ENABLED: op.emergencyStop
-      ? "false"
-      : op.overrideEnvironment
-        ? op.outboundEnabled
-          ? "true"
-          : "false"
-        : base.OUTBOUND_ENABLED,
-    DRY_RUN: op.emergencyStop
-      ? "true"
-      : op.overrideEnvironment
-        ? op.dryRun
-          ? "true"
-          : "false"
-        : base.DRY_RUN,
+    OUTBOUND_ENABLED:
+      op.emergencyStop || hardDisabled
+        ? "false"
+        : op.overrideEnvironment
+          ? op.outboundEnabled
+            ? "true"
+            : "false"
+          : base.OUTBOUND_ENABLED,
+    DRY_RUN:
+      op.emergencyStop || hardDisabled
+        ? "true"
+        : op.overrideEnvironment
+          ? op.dryRun
+            ? "true"
+            : "false"
+          : base.DRY_RUN,
   };
 }
 export function requestConfig(base: Config) {

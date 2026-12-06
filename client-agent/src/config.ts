@@ -95,18 +95,36 @@ export const settingsSchema = z
     paused: z.boolean().default(true),
     emailPaused: z.boolean().default(false),
     whatsappPaused: z.boolean().default(false),
-    operation: z.object({
-      overrideEnvironment: z.boolean().default(false),
-      dryRun: z.boolean().default(true),
-      outboundEnabled: z.boolean().default(false),
-      emergencyStop: z.boolean().default(false),
-    }).prefault({}),
-    notifications: z.object({
-      enabled: z.boolean().default(true),
-      frequencyMinutes: z.number().int().min(0).max(1440).default(0),
-      minLeadScore: z.number().min(0).max(100).default(80),
-      events: z.record(z.string(), z.boolean()).default({ high_quality_lead: true, interested: true, email_reply: true, whatsapp_reply: true, proposal_request: true, meeting: true, daily_report: true, agent_error: true, quota_exhaustion: true, worker_failure: true }),
-    }).prefault({}),
+    operation: z
+      .object({
+        overrideEnvironment: z.boolean().default(false),
+        dryRun: z.boolean().default(true),
+        outboundEnabled: z.boolean().default(false),
+        emergencyStop: z.boolean().default(false),
+      })
+      .prefault({}),
+    notifications: z
+      .object({
+        enabled: z.boolean().default(true),
+        frequencyMinutes: z.number().int().min(0).max(1440).default(0),
+        minLeadScore: z.number().min(0).max(100).default(80),
+        events: z
+          .record(z.string(), z.boolean())
+          .default({
+            high_quality_lead: true,
+            interested: true,
+            email_reply: true,
+            whatsapp_reply: true,
+            proposal_request: true,
+            meeting: true,
+            daily_report: true,
+            agent_error: true,
+            quota_exhaustion: true,
+            worker_failure: true,
+          })
+          .transform((value): Record<string, boolean> => ({ worker_recovery: true, ...value })),
+      })
+      .prefault({}),
     countries: z
       .array(z.string().min(2).max(80))
       .min(1)

@@ -31,7 +31,7 @@ export async function testDb(regional = true): Promise<Database> {
       ),
     );
   await p.exec("SET search_path=client_agent,public");
-  for (const name of ["20261205075345_production_operations.sql", "20261205082011_contact_pipeline.sql"])
+  for (const name of ["20261205075345_production_operations.sql", "20261205082011_contact_pipeline.sql", "20261206145019_worker_lifecycle.sql"])
     await p.exec(await readFile(new URL(`../supabase/migrations/${name}`, import.meta.url), "utf8"));
   const query: Db["query"] = async (sql, args) => {
     if (!args && sql.includes(";")) {
@@ -76,7 +76,7 @@ export async function testDb(regional = true): Promise<Database> {
 }
 export async function reset(db: Database) {
   await db.query(
-    "TRUNCATE businesses,suppressions,jobs,activity,usage,budgets,provider_events,sessions,cache,ai_windows,cursors,finder_runs,worker_health CASCADE",
+    "TRUNCATE businesses,suppressions,jobs,activity,usage,budgets,provider_events,sessions,cache,ai_windows,cursors,finder_runs,worker_health,worker_incidents CASCADE",
   );
   await db.query("UPDATE settings SET value=$1", [JSON.stringify(defaults)]);
   await db.query("UPDATE profile SET value=$1", [JSON.stringify(profileSchema.parse({}))]);

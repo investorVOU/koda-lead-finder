@@ -25,7 +25,7 @@ import { getLead, ingest, normalizeContact } from "./leads.js";
 import { enqueue } from "./queue.js";
 import { approve, deleteLead } from "./outreach.js";
 import { suppressBusiness } from "./compliance.js";
-import { providerStatus, telegram } from "./providers.js";
+import { providerStatus } from "./providers.js";
 import { inboundSchema } from "./inbox.js";
 import { analytics } from "./analytics.js";
 import { proposalPdf } from "./proposals.js";
@@ -38,9 +38,15 @@ import { setOperation } from "./operations.js";
 import { markWebhook } from "./integrations.js";
 import { manualWhatsAppApi } from "./manual-whatsapp.js";
 import { placesSearchBridge } from "./search.js";
+import { workerDiagnostics } from "./worker-health.js";
 
 const uuid = z.string().uuid();
-export async function buildApp(db: Database, base: Config, serveUi = true) {
+export async function buildApp(
+  db: Database,
+  base: Config,
+  serveUi = true,
+  workerState?: () => unknown,
+) {
   const { context, config: c } = requestConfig(base);
   const app = Fastify({ logger: false, bodyLimit: 1_000_000, trustProxy: false });
   await app.register(cookie);
@@ -60,7 +66,8 @@ export async function buildApp(db: Database, base: Config, serveUi = true) {
     (_request, body, done) => done(null, Object.fromEntries(new URLSearchParams(body as string))),
   );
   app.addHook("onRequest", (req, _reply, done) => {
-    if (req.url.split("?")[0] === "/health") return context.run(base, done);
+    if (["/health", "/internal/worker-health"].includes(req.url.split("?")[0]))
+      return context.run(base, done);
     void runtimeConfig(db, base).then((snapshot) => context.run(snapshot, done), done);
   });
   app.addHook("onRequest", async (req, reply) => {
@@ -110,22 +117,29 @@ export async function buildApp(db: Database, base: Config, serveUi = true) {
   });
   app.setErrorHandler((error, _req, reply) => {
     if (error instanceof z.ZodError)
-      return reply
-        .code(400)
-        .send({
-          error: "Invalid input",
-          fields: error.issues.map((x) => ({ path: x.path.join("."), message: x.message })),
-        });
+      return reply.code(400).send({
+        error: "Invalid input",
+        fields: error.issues.map((x) => ({ path: x.path.join("."), message: x.message })),
+      });
     const err = error as { statusCode?: number; message?: string };
     const status = err.statusCode && err.statusCode < 500 ? err.statusCode : 500;
-    reply
-      .code(status)
-      .send({
-        error:
-          status === 500
-            ? "Operation failed. Check configuration and agent activity."
-            : err.message,
-      });
+    reply.code(status).send({
+      error:
+        status === 500 ? "Operation failed. Check configuration and agent activity." : err.message,
+    });
+  });
+  app.get("/internal/worker-health", async (req, reply) => {
+    const expected = base.integrations.INTERNAL_SUPERVISOR_TOKEN;
+    if (
+      !expected ||
+      !["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.ip) ||
+      !equal(String(req.headers["x-supervisor-token"] ?? ""), expected)
+    )
+      return reply.code(404).send({ error: "Not found" });
+    return {
+      configured: base.integrations.INTEGRATED_WORKER !== "false",
+      worker: workerState?.() ?? null,
+    };
   });
   app.get("/health", async (_req, reply) => {
     try {
@@ -137,7 +151,12 @@ export async function buildApp(db: Database, base: Config, serveUi = true) {
   });
   app.get("/internal/search/places", async (req, reply) => {
     const expected = c.integrations.INTERNAL_SEARCH_TOKEN;
-    if (!expected || !["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.ip) || !equal(String(req.headers["x-internal-search-token"] ?? ""), expected)) return reply.code(404).send({ error: "Not found" });
+    if (
+      !expected ||
+      !["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.ip) ||
+      !equal(String(req.headers["x-internal-search-token"] ?? ""), expected)
+    )
+      return reply.code(404).send({ error: "Not found" });
     const { q } = z.object({ q: z.string().min(2).max(300) }).parse(req.query);
     return placesSearchBridge(db, c, q);
   });
@@ -154,19 +173,17 @@ export async function buildApp(db: Database, base: Config, serveUi = true) {
           origin === (c.integrations.DEV_UI_ORIGIN ?? "http://localhost:5174")
         )
       )
-        return reply
-          .code(403)
-          .send({
-            error: "Invalid origin",
-            ...(c.NODE_ENV === "development"
-              ? {
-                  expectedOrigins: [
-                    expected,
-                    c.integrations.DEV_UI_ORIGIN ?? "http://localhost:5174",
-                  ],
-                }
-              : {}),
-          });
+        return reply.code(403).send({
+          error: "Invalid origin",
+          ...(c.NODE_ENV === "development"
+            ? {
+                expectedOrigins: [
+                  expected,
+                  c.integrations.DEV_UI_ORIGIN ?? "http://localhost:5174",
+                ],
+              }
+            : {}),
+        });
       const { password } = z.object({ password: z.string().min(1).max(1000) }).parse(req.body);
       if (!verifyPassword(password, c.ADMIN_PASSWORD_HASH))
         return reply.code(401).send({ error: "Invalid credentials" });
@@ -189,6 +206,7 @@ export async function buildApp(db: Database, base: Config, serveUi = true) {
   );
   app.get("/api/me", async (req) => ({ csrf: (req as any).session.csrf }));
   regionalApi(app, db);
+  app.get("/api/diagnostics", () => workerDiagnostics(db, c));
   integrationApi(app, db, base);
   manualWhatsAppApi(app, db, c);
   app.post("/api/logout", async (req, reply) => {
@@ -215,7 +233,11 @@ export async function buildApp(db: Database, base: Config, serveUi = true) {
     const value = settingsSchema.parse(req.body);
     const previous = await settings(db);
     if (JSON.stringify(value.operation) !== JSON.stringify(previous.operation))
-      return reply.code(409).send({ error: "Operating state changed. Reload and use the dedicated operation controls." });
+      return reply
+        .code(409)
+        .send({
+          error: "Operating state changed. Reload and use the dedicated operation controls.",
+        });
     if (value.activated && !previous.activated)
       return reply.code(400).send({ error: "Use explicit activation control to enable outbound" });
     if (value.followupDays.some((x, i) => i > 0 && x <= value.followupDays[i - 1]))
@@ -256,7 +278,11 @@ export async function buildApp(db: Database, base: Config, serveUi = true) {
     );
     if (action !== "pause") {
       const state = await settings(db);
-      if (state.operation.emergencyStop) throw Object.assign(new Error("Release emergency stop using research, dry run or confirmed live controls"), { statusCode: 409 });
+      if (state.operation.emergencyStop)
+        throw Object.assign(
+          new Error("Release emergency stop using research, dry run or confirmed live controls"),
+          { statusCode: 409 },
+        );
       await db.query("UPDATE settings SET value=jsonb_set(value,'{paused}','false') WHERE id=true");
       await enqueue(db, "finder", { keyword }, `finder-owner:${Date.now()}`);
     }
@@ -808,59 +834,27 @@ export async function buildApp(db: Database, base: Config, serveUi = true) {
       String(message.chat?.id) !== e.TELEGRAM_CHAT_ID
     )
       return reply.code(403).send({ error: "Unauthorized operator" });
-    const key = `telegram-command:${body.update_id}`;
+    const updateId = z.number().int().nonnegative().parse(body.update_id);
     await markWebhook(db, "telegram");
-    if (
-      (
-        await db.query(
-          "INSERT INTO cursors(key,value) VALUES($1,'{}') ON CONFLICT DO NOTHING RETURNING key",
-          [key],
-        )
-      ).rows.length === 0
-    )
-      return { ok: true };
-    const command = String(message.text ?? "")
-      .split(/\s/)[0]
-      .split("@")[0];
-    const a = await analytics(db);
-    const s = await settings(db);
-    if (command === "/pause") {
-      await db.query("UPDATE settings SET value=jsonb_set(value,'{paused}','true') WHERE id=true");
-      await telegram(c, "Agent paused.");
-    } else if (command === "/resume") {
-      if (s.operation.emergencyStop) {
-        await telegram(c, "Emergency stop is active. Use the private dashboard to select research/dry run or explicitly confirm live operation.");
-        return { ok: true };
-      }
-      await db.query("UPDATE settings SET value=jsonb_set(value,'{paused}','false') WHERE id=true");
-      await telegram(
-        c,
-        s.activated
-          ? "Agent resumed under existing activation and policies."
-          : "Research resumed. Outbound remains unactivated.",
+    await db.transaction(async (tx) => {
+      const inserted = await tx.query(
+        "INSERT INTO cursors(key,value) VALUES($1,'{}') ON CONFLICT DO NOTHING RETURNING key",
+        [`telegram-command:${updateId}`],
       );
-    } else if (command === "/start" || command === "/help") {
-      await telegram(c, "Private KodarAi agent commands:\n/start /help /status /leads /interested /report /pause /resume /costs\nLive outbound activation requires owner confirmation in the private dashboard.");
-    } else if (command === "/leads" || command === "/interested") {
-      const leads = (
-        await db.query(
-          "SELECT name,score,stage FROM businesses WHERE ($1=false OR stage='Interested') ORDER BY score DESC LIMIT 10",
-          [command === "/interested"],
-        )
-      ).rows;
-      await telegram(
-        c,
-        leads.map((x) => `${x.name}: ${x.score} (${x.stage})`).join("\n") || "No matching leads.",
+      if (!inserted.rows.length) return;
+      await enqueue(
+        tx,
+        "telegram-command",
+        {
+          text: seal(String(message.text ?? "/help").slice(0, 3000), c.ENCRYPTION_KEY),
+          userId: String(message.from.id),
+          chatId: String(message.chat.id),
+          updateId,
+          requestedAt: Date.now(),
+        },
+        `telegram-command:${updateId}`,
       );
-    } else if (command === "/report")
-      await enqueue(db, "report", {}, `telegram-report:${body.update_id}`);
-    else if (command === "/costs")
-      await telegram(c, `Estimated recorded API + AI cost: $${a.cost.toFixed(4)}`);
-    else if (command === "/status")
-      await telegram(
-        c,
-        `Mode: ${s.mode}\nPaused: ${s.paused}\nActivated: ${s.activated}\nLeads: ${a.total}\nWorkers healthy: ${a.health.filter((x: any) => x.healthy).length}`,
-      );
+    });
     return { ok: true };
   });
   if (serveUi && existsSync(resolve("dist/ui"))) {

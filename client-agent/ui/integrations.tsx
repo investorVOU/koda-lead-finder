@@ -346,7 +346,9 @@ function IntegrationCard({
               Disconnect bot webhook
             </button>
           </details>
-          <p>Commands: /start /help /status /leads /interested /report /pause /resume /costs</p>
+          <button onClick={() => run(() => api("/integrations/telegram/commands", "POST", {}))}>Refresh Telegram command menu</button>
+          <p>Commands: /start /help /status /leads /interested /report /pause /resume /costs /discover /audit /qualify /proposal /research /dryrun /stop /diagnostics /settings /ask</p>
+          <p>Authorized owners can ask Groq questions or request supported research actions in natural language. Live activation and binding quotations stay in the private dashboard.</p>
         </section>
       )}
       {item.id === "gmail" && (

@@ -11,6 +11,9 @@ services:
       - { key: HOST, value: 0.0.0.0 }
       - { key: BUNDLED_SEARXNG, value: "true" }
       - { key: INTEGRATED_WORKER, value: "true" }
+      - { key: WORKER_CONCURRENCY, value: "1" }
+      - { key: WORKER_EXPECTED_INSTANCES, value: "1" }
+      - { key: DATABASE_POOL_MAX, value: "4" }
       - { key: SELF_HEALTHCHECK_ENABLED, value: "true" }
       - { key: SELF_HEALTHCHECK_INTERVAL_SECONDS, value: "300" }
       - { key: SEARXNG_CONCURRENCY, value: "1" }

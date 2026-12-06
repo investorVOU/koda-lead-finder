@@ -12,7 +12,7 @@ import { parsePublicContacts, persistPublicContacts, relevantSearchResult, isDir
 import { normalizePhone } from "../src/phones.js";
 import { whatsAppLink } from "../src/manual-whatsapp.js";
 import { ingest } from "../src/leads.js";
-import { contactRows, finderDiscovery } from "../src/email-finder.js";
+import { contactRows, finderDiscovery, extractEmails } from "../src/email-finder.js";
 import { notify } from "../src/notifications.js";
 import { searchBusinesses } from "../src/search.js";
 import { startWorker } from "../src/worker-runtime.js";
@@ -88,6 +88,13 @@ test("phone normalization never guesses a local number's country", () => {
   assert.equal(normalizePhone("+44 (20) 7946 0018"), "+442079460018");
   assert.match(whatsAppLink("+2348031234567", "Hello & welcome"), /^https:\/\/wa.me\/2348031234567\?text=Hello%20%26%20welcome$/);
 });
+test("adjacent website sections cannot concatenate into invented email addresses", () => {
+  const contacts = extractEmails('<body><footer><a href="mailto:info@fixture.ng">info@fixture.ng</a><div>Services</div></footer></body>', "https://fixture.ng");
+  assert.deepEqual(contacts.map((c) => c.address), ["info@fixture.ng"]);
+  assert.equal(relevantSearchResult({ url: "https://irrelevant.example/", title: "Lagos Nigeria travel news", content: "Lagos Nigeria car dealerships" }, "Nigeria", "Lagos", "car dealerships"), false);
+  const socials = parsePublicContacts('<body><a href="https://x.com/en/privacy">Privacy</a><a href="https://help.x.com/en/rules">Help</a><a href="https://instagram.com/fixture_business">Business</a></body>', "https://fixture.ng").contacts.filter((c) => c.channel === "social");
+  assert.equal(socials.length, 1);
+});
 test("contact persistence deduplicates, keeps exact provenance and queues DNS without consent", async () => {
   const lead = await ingest(db, { ...fixtureLead, contacts: [] });
   const contacts = parsePublicContacts('<body><footer>info@fixture.example</footer><a href="https://wa.me/2348031234567">WhatsApp</a></body>', "https://fixture-business.example/contact").contacts;
@@ -138,6 +145,6 @@ test("integrated worker starts a heartbeat and drains without a second server", 
   const worker = startWorker(db, testConfig, { pollMs: 10 });
   await new Promise((r) => setTimeout(r, 400));
   await worker.stop();
-  assert.equal((await db.query("SELECT count(*)::int AS n FROM worker_health")).rows[0].n, 0);
+  assert.equal((await db.query("SELECT status FROM worker_health")).rows[0].status, "stopped");
   assert.ok((await db.query("SELECT 1 FROM activity WHERE action='Worker drained gracefully'")).rows.length);
 });
