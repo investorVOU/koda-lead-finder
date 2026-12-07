@@ -9,6 +9,7 @@ import { addressHash } from "../src/security.js";
 import { qualify, analyzeOpportunity } from "../src/intelligence.js";
 import { discoverContacts } from "../src/contact-pipeline.js";
 import { DeferredJob } from "../src/ai.js";
+import { claim, enqueue } from "../src/queue.js";
 let db: Database;
 before(async () => { db = await testDb(); });
 after(async () => { await db.close(); });
@@ -70,4 +71,9 @@ test("scheduled discovery does not duplicate contact work already in the queue",
   const s=settingsSchema.parse({paused:false,finder:{paused:false,searxngEnabled:false}});
   await finderDiscovery(db,testConfig,s);
   assert.equal((await db.query("SELECT count(*)::int n FROM jobs WHERE kind='find-email'")).rows[0].n,1);
+});
+test("fast deterministic scoring is not held behind slow website crawls",async()=>{
+  const {id}=await ingest(db,fixtureLead);
+  await enqueue(db,"qualify",{businessId:id},"fixture-fast-qualification");
+  assert.equal((await claim(db,"fixture-worker"))?.kind,"qualify");
 });

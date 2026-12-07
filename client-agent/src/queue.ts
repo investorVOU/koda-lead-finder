@@ -38,7 +38,7 @@ export async function claim(db: Db, owner: string, allowedKinds?: string[]): Pro
   return (
     await db.query<Job>(
       `UPDATE jobs SET state='running',owner=$1,lease_until=now()+interval '120 seconds',attempts=attempts+1
-    WHERE id=(SELECT id FROM jobs WHERE state='pending' AND run_at<=now() AND ($2::text[] IS NULL OR kind=ANY($2)) ORDER BY CASE WHEN kind IN ('event','conversation','telegram-command','telegram-sync','notify','notifications') THEN 0 WHEN kind IN ('finder','discover') THEN 1 WHEN kind IN ('find-email','directory-discovery','validate-email','research','qualify','verify-location') THEN 2 ELSE 3 END,run_at,created_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING *`,
+    WHERE id=(SELECT id FROM jobs WHERE state='pending' AND run_at<=now() AND ($2::text[] IS NULL OR kind=ANY($2)) ORDER BY CASE WHEN kind IN ('event','conversation','telegram-command','telegram-sync','notify','notifications') THEN 0 WHEN kind IN ('finder','discover','qualify') THEN 1 WHEN kind IN ('find-email','directory-discovery','validate-email','research','verify-location') THEN 2 ELSE 3 END,run_at,created_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING *`,
       [owner, allowedKinds ?? null],
     )
   ).rows[0];
