@@ -190,6 +190,47 @@ test("Telegram registers the owner command menu and only authorized operators ca
     globalThis.fetch = original;
   }
 });
+test("Telegram repairs a missing production webhook without dropping messages or exposing its secret", async () => {
+  const original = globalThis.fetch;
+  const calls: any[] = [];
+  const config = { ...c, APP_URL: "https://agent.example", integrations: {
+    ...c.integrations, TELEGRAM_WEBHOOK_SECRET: "fixture-private-secret",
+  } };
+  let webhook = "";
+  globalThis.fetch = async (url, options) => {
+    const method = String(url).split("/").pop();
+    const body = JSON.parse(String(options?.body));
+    calls.push({ method, body });
+    if (method === "setWebhook") webhook = body.url;
+    return new Response(JSON.stringify({ ok: true, result: method === "getWebhookInfo" ? {
+      url: webhook, pending_update_count: 7,
+    } : true }));
+  };
+  try {
+    await syncTelegramCommands(db, config);
+    const registration = calls.find((x) => x.method === "setWebhook");
+    assert.equal(registration.body.url, "https://agent.example/api/webhooks/telegram");
+    assert.equal(registration.body.secret_token, config.integrations.TELEGRAM_WEBHOOK_SECRET);
+    assert.equal(registration.body.drop_pending_updates, false);
+    assert.equal(registration.body.max_connections, 4);
+    const saved = (await db.query("SELECT value FROM cursors WHERE key='telegram-command-menu'")).rows[0].value;
+    assert.ok(!JSON.stringify(saved).includes(config.integrations.TELEGRAM_WEBHOOK_SECRET));
+    calls.length = 0;
+    await syncTelegramCommands(db, config);
+    assert.equal(calls.filter((x) => x.method === "setWebhook").length, 0);
+    webhook = "";
+    calls.length = 0;
+    await syncTelegramCommands(db, config);
+    assert.equal(calls.filter((x) => x.method === "setWebhook").length, 1);
+    webhook = "https://other.example/webhook";
+    calls.length = 0;
+    await assert.rejects(syncTelegramCommands(db, config), /another webhook/);
+    assert.equal(calls.filter((x) => x.method === "setWebhook").length, 0);
+    assert.equal(calls.filter((x) => x.method === "setMyCommands").length, 0);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
 test("a persistent loop error does not emit repeated failure and false recovery notifications", async () => {
   const proxy: Database = {
     ...db,

@@ -169,12 +169,6 @@ export function integrationApi(app: FastifyInstance, db: Database, base: Config)
     });
     const fresh = await runtimeConfig(db, base);
     await syncTelegramCommands(db, fresh);
-    await telegramApi(fresh, "setWebhook", {
-      url: `${base.APP_URL}/api/webhooks/telegram`,
-      secret_token: secret,
-      allowed_updates: ["message"],
-      drop_pending_updates: true,
-    });
     const hook = await telegramApi(fresh, "getWebhookInfo");
     if (hook.url !== `${base.APP_URL}/api/webhooks/telegram`)
       throw new Error("Webhook registration not verified");

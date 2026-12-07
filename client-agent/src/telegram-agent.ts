@@ -46,6 +46,9 @@ export function telegramSyncKey(c: Config) {
     JSON.stringify({
       token: c.integrations.TELEGRAM_BOT_TOKEN,
       chat: c.integrations.TELEGRAM_CHAT_ID,
+      secret: c.integrations.TELEGRAM_WEBHOOK_SECRET,
+      callback: `${c.APP_URL}/api/webhooks/telegram`,
+      version: 2,
       commands: telegramCommands,
     }),
   );
@@ -55,6 +58,28 @@ export async function syncTelegramCommands(db: Db, c: Config) {
   if (!e.TELEGRAM_BOT_TOKEN || !e.TELEGRAM_CHAT_ID || !e.TELEGRAM_USER_IDS) return;
   const chatId = Number(e.TELEGRAM_CHAT_ID);
   if (!Number.isSafeInteger(chatId) || chatId === 0) throw new Error("Telegram chat ID must be a valid numeric ID");
+  const signature = telegramSyncKey(c);
+  const old = (await db.query("SELECT value FROM cursors WHERE key='telegram-command-menu'"))
+    .rows[0]?.value;
+  if (c.APP_URL.startsWith("https://")) {
+    if (!e.TELEGRAM_WEBHOOK_SECRET || !/^[A-Za-z0-9_-]{1,256}$/.test(e.TELEGRAM_WEBHOOK_SECRET))
+      throw new Error("Configure a valid Telegram webhook secret or complete owner pairing");
+    const url = `${c.APP_URL}/api/webhooks/telegram`;
+    let hook = await telegramApi(c, "getWebhookInfo");
+    if (hook.url && hook.url !== url)
+      throw new Error("Telegram is connected to another webhook; explicitly disconnect it before reconnecting");
+    if (!hook.url || old?.signature !== signature) {
+      await telegramApi(c, "setWebhook", {
+        url,
+        secret_token: e.TELEGRAM_WEBHOOK_SECRET,
+        allowed_updates: ["message"],
+        drop_pending_updates: false,
+        max_connections: 4,
+      });
+      hook = await telegramApi(c, "getWebhookInfo");
+      if (hook.url !== url) throw new Error("Telegram webhook registration was not verified");
+    }
+  }
   await telegramApi(c, "setMyCommands", {
     commands: telegramCommands,
     scope: { type: "chat", chat_id: chatId },
@@ -65,7 +90,7 @@ export async function syncTelegramCommands(db: Db, c: Config) {
   });
   await db.query(
     "INSERT INTO cursors(key,value) VALUES('telegram-command-menu',$1) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value",
-    [JSON.stringify({ signature: telegramSyncKey(c), at: new Date().toISOString() })],
+    [JSON.stringify({ signature, at: new Date().toISOString() })],
   );
 }
 const help = (c: Config) =>

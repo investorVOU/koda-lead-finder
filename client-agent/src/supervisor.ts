@@ -121,8 +121,8 @@ export async function tick(db: Database, c: Config) {
       const signature = telegramSyncKey(c);
       const old = (await tx.query("SELECT value FROM cursors WHERE key='telegram-command-menu'"))
         .rows[0]?.value;
-      if (old?.signature !== signature)
-        await enqueue(tx, "telegram-sync", {}, `telegram-sync:${signature}`);
+      if (old?.signature !== signature || !(Date.parse(old?.at) > now - 3600000))
+        await enqueue(tx, "telegram-sync", {}, `telegram-sync:${signature}:${Math.floor(now / 3600000)}`);
     }
     for (const [location, zone] of Object.entries(s.timezones))
       await tx.query(

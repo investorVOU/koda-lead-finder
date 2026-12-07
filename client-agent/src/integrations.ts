@@ -158,6 +158,7 @@ export async function testIntegration(db: Database, base: Config, id: string) {
   if (!current.enabled)
     throw Object.assign(new Error("Enable and save the integration first"), { statusCode: 400 });
   let detail = "Connection verified. No client message sent.";
+  let setupError: string | undefined;
   try {
     if (id === "groq") {
       const r = await apiJson(`${e.GROQ_BASE_URL}/models`, {
@@ -209,7 +210,13 @@ export async function testIntegration(db: Database, base: Config, id: string) {
       });
     else if (id === "telegram") {
       const r = await telegramApi(c, "getMe");
-      detail = `Bot identity verified: @${r.username}. Pair the owner and register the webhook to enable commands.`;
+      const hook = await telegramApi(c, "getWebhookInfo");
+      if (!e.TELEGRAM_CHAT_ID || !e.TELEGRAM_USER_IDS || !e.TELEGRAM_WEBHOOK_SECRET ||
+          hook.url !== `${c.APP_URL}/api/webhooks/telegram`) {
+        setupError = "Bot token works, but command delivery is disconnected. Complete owner pairing or refresh the command menu after saving owner IDs and the webhook secret.";
+        throw new Error(setupError);
+      }
+      detail = `Bot identity and command webhook verified: @${r.username}. Pending updates: ${hook.pending_update_count ?? 0}.`;
     } else if (id === "whatsapp") {
       const r = await apiJson(
         `https://graph.facebook.com/${e.META_GRAPH_VERSION}/${e.WHATSAPP_PHONE_NUMBER_ID}?fields=id,display_phone_number,verified_name`,
@@ -258,7 +265,7 @@ export async function testIntegration(db: Database, base: Config, id: string) {
     );
     return { ok: true, detail };
   } catch {
-    const error =
+    const error = setupError ??
       "Connection check failed. Check credentials, permissions, quota and network access. No provider payload or secret was retained.";
     await db.query(
       "UPDATE integration_configs SET status='error',recent_errors=(jsonb_build_array(jsonb_build_object('at',now(),'message',$2::text)) || recent_errors) - 5 WHERE id=$1",
