@@ -1,0 +1,199 @@
+diff --git a/client-agent/src/app.ts b/client-agent/src/app.ts
+index f257686..2b98735 100644
+--- a/client-agent/src/app.ts
++++ b/client-agent/src/app.ts
+@@ -45,6 +45,21 @@ import { workerDiagnostics } from "./worker-health.js";
+ import {businessCommunicationApi} from "./business-communication.js";
+ 
+ const uuid = z.string().uuid();
++const dashboardReads = new Set(["/api/me", "/api/state", "/api/analytics", "/api/leads"]);
++function runtimeFailureKind(error: unknown) {
++  if (error instanceof z.ZodError) return "invalid_settings";
++  if (error instanceof SyntaxError) return "invalid_stored_config";
++  if (typeof error === "object" && error !== null && "code" in error) {
++    switch (error.code) {
++      case "42P01": return "missing_database_table";
++      case "42703": return "missing_database_column";
++      case "42501": return "database_permission";
++      case "ECONNREFUSED":
++      case "ETIMEDOUT": return "database_connection";
++    }
++  }
++  return "config_load_failed";
++}
+ export async function buildApp(
+   db: Database,
+   base: Config,
+@@ -52,6 +67,15 @@ export async function buildApp(
+   workerState?: () => unknown,
+ ) {
+   const { context, config: c } = requestConfig(base);
++  async function loadRuntimeSnapshot() {
++    try {
++      return await runtimeConfig(db, base);
++    } catch (error) {
++      // Do not log errors verbatim: they can contain provider values or SQL data.
++      console.error("[client-agent] runtime configuration unavailable", runtimeFailureKind(error));
++      return null;
++    }
++  }
+   const app = Fastify({ logger: false, bodyLimit: 1_000_000, trustProxy: false });
+   await app.register(cookie);
+   await app.register(rateLimit, { max: 120, timeWindow: "1 minute" });
+@@ -69,11 +93,6 @@ export async function buildApp(
+     { parseAs: "string" },
+     (_request, body, done) => done(null, Object.fromEntries(new URLSearchParams(body as string))),
+   );
+-  app.addHook("onRequest", (req, _reply, done) => {
+-    if (["/health", "/internal/worker-health"].includes(req.url.split("?")[0]))
+-      return context.run(base, done);
+-    void runtimeConfig(db, base).then((snapshot) => context.run(snapshot, done), done);
+-  });
+   app.addHook("onRequest", async (req, reply) => {
+     reply
+       .header("X-Content-Type-Options", "nosniff")
+@@ -120,6 +139,26 @@ export async function buildApp(
+         return reply.code(403).send({ error: "Invalid origin or CSRF token" });
+     }
+   });
++  // Authenticate and enforce CSRF before loading provider settings. Public UI
++  // assets and DB-only dashboard operations must not depend on provider secrets.
++  app.addHook("preHandler", (req, reply, done) => {
++    const path = req.url.split("?")[0];
++    const read = req.method === "GET" || req.method === "HEAD";
++    if (
++      (!path.startsWith("/api/") && !path.startsWith("/internal/")) ||
++      path === "/internal/worker-health" ||
++      (req.method === "POST" && (path === "/api/login" || path === "/api/logout")) ||
++      (read && dashboardReads.has(path))
++    )
++      return context.run(base, done);
++    void loadRuntimeSnapshot().then(
++      (snapshot) => {
++        if (snapshot) return context.run(snapshot, done);
++        reply.code(503).send({ error: "Integration configuration unavailable." });
++      },
++      () => done(new Error("Runtime configuration unavailable")),
++    );
++  });
+   app.setErrorHandler((error, _req, reply) => {
+     if (error instanceof z.ZodError)
+       return reply.code(400).send({
+@@ -232,13 +271,20 @@ export async function buildApp(
+     reply.clearCookie("client_agent_session", { path: "/" });
+     return { ok: true };
+   });
+-  app.get("/api/state", async () => ({
+-    settings: await settings(db),
+-    profile: await profile(db),
+-    pricingProfiles: await pricingProfiles(db),
+-    providers: providerStatus(c, await settings(db)),
+-    stages,
+-  }));
++  app.get("/api/state", async () => {
++    const saved = await settings(db);
++    const snapshot = await loadRuntimeSnapshot();
++    // This object is used for display only; never run an action with a fallback.
++    const status = snapshot ?? { ...base, integrations: {}, OUTBOUND_ENABLED: "false", DRY_RUN: "true" } as Config;
++    return {
++      settings: saved,
++      profile: await profile(db),
++      pricingProfiles: await pricingProfiles(db),
++      providers: providerStatus(status, saved),
++      integrationConfigAvailable: snapshot !== null,
++      stages,
++    };
++  });
+   app.put("/api/profile", async (req) => {
+     return saveConfiguration(db, "profile", req.body);
+   });
+diff --git a/client-agent/tests/dashboard-recovery.test.ts b/client-agent/tests/dashboard-recovery.test.ts
+new file mode 100644
+index 0000000..47f4586
+--- /dev/null
++++ b/client-agent/tests/dashboard-recovery.test.ts
+@@ -0,0 +1,68 @@
++import assert from "node:assert/strict";
++import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import { test } from "node:test";
++import { buildApp } from "../src/app.js";
++import { saveIntegration } from "../src/integrations.js";
++import { testConfig, testDb } from "./helpers.js";
++
++test("dashboard remains readable when provider configuration is unavailable", async (t) => {
++  const db = await testDb();
++  t.after(() => db.close());
++  // A fixture encrypted with another key represents an unreadable saved row.
++  await saveIntegration(db, { ...testConfig, ENCRYPTION_KEY: "b".repeat(64) }, "groq", {
++    enabled: true,
++    revision: 0,
++    values: { GROQ_API_KEY: "fixture-integration-key" },
++  });
++  const cwd = process.cwd();
++  const fixture = await mkdtemp(join(tmpdir(), "koda-dashboard-"));
++  t.after(async () => {
++    process.chdir(cwd);
++    await rm(fixture, { recursive: true, force: true });
++  });
++  await mkdir(join(fixture, "dist/ui/assets"), { recursive: true });
++  await writeFile(join(fixture, "dist/ui/index.html"), "<html>Dashboard shell</html>");
++  await writeFile(join(fixture, "dist/ui/assets/main.js"), "/* dashboard asset */");
++  process.chdir(fixture);
++  // Even if the environment allows outbound, a failed snapshot must not
++  // enable it or let a request run against those environment credentials.
++  const app = await buildApp(db, { ...testConfig, OUTBOUND_ENABLED: "true", DRY_RUN: "false" });
++  t.after(() => app.close());
++
++  const health = await app.inject("/health");
++  assert.deepEqual(health.json(), { ok: true });
++  const shell = await app.inject("/");
++  assert.equal(shell.statusCode, 200);
++  assert.match(shell.body, /Dashboard shell/);
++  assert.ok(shell.headers["content-security-policy"]);
++  assert.match((await app.inject("/assets/main.js")).body, /dashboard asset/);
++  assert.equal((await app.inject("/api/state")).statusCode, 401);
++  assert.equal((await app.inject("/api/integrations")).statusCode, 401);
++
++  const login = await app.inject({
++    method: "POST",
++    url: "/api/login",
++    headers: { origin: testConfig.APP_URL },
++    payload: { password: "fixture-owner-password" },
++  });
++  assert.equal(login.statusCode, 200);
++  const cookie = login.cookies.map((c) => c.name + "=" + c.value).join("; ");
++  const headers = { cookie, origin: testConfig.APP_URL, "x-csrf-token": login.json().csrf };
++  assert.equal((await app.inject({ url: "/api/me", headers })).statusCode, 200);
++  const state = await app.inject({ url: "/api/state", headers });
++  assert.equal(state.statusCode, 200);
++  assert.equal(state.json().integrationConfigAvailable, false);
++  assert.equal(state.json().providers.outboundEnvironment, false);
++  assert.ok(!state.body.includes("fixture-integration-key"));
++  assert.equal((await app.inject({ url: "/api/analytics", headers })).statusCode, 200);
++  assert.equal((await app.inject({ url: "/api/leads", headers })).statusCode, 200);
++  const integrations = await app.inject({ url: "/api/integrations", headers });
++  assert.equal(integrations.statusCode, 503);
++  assert.deepEqual(integrations.json(), { error: "Integration configuration unavailable." });
++  assert.equal((await app.inject({
++    method: "POST", url: "/api/logout", headers: { cookie, origin: testConfig.APP_URL },
++  })).statusCode, 403);
++  assert.equal((await app.inject({ method: "POST", url: "/api/logout", headers })).statusCode, 200);
++});
+diff --git a/client-agent/ui/main.tsx b/client-agent/ui/main.tsx
+index 80b556b..b2ffe8f 100644
+--- a/client-agent/ui/main.tsx
++++ b/client-agent/ui/main.tsx
+@@ -412,6 +412,11 @@ function App() {
+             </button>
+           </div>
+         </header>
++        {state.integrationConfigAvailable === false && (
++          <div role="status" className="banner">
++            Integration settings could not be loaded. You can still view your dashboard, but actions that use integrations are unavailable.
++          </div>
++        )}
+         {error && (
+           <div role="alert" className="banner error">
+             {error}
