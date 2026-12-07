@@ -88,6 +88,37 @@ export const stages = [
   "Lost",
   "Suppressed",
 ] as const;
+export const countryPolicySchema = z.object({
+  enabled: z.boolean({ error: "expected boolean true or false" }),
+  basis: z.enum(["explicit_opt_in", "reviewed_business_contact"], {
+    error: 'expected "explicit_opt_in" or "reviewed_business_contact"',
+  }),
+  reviewNote: z.string()
+    .min(10, "expected 10–2000 characters of jurisdiction review evidence")
+    .max(2000, "expected 10–2000 characters of jurisdiction review evidence"),
+}).strict();
+export const recipientTimezonesSchema = z.record(
+  z.string().min(2).max(100),
+  z.string().refine((v) => {
+    try {
+      new Intl.DateTimeFormat("en", { timeZone: v });
+      return true;
+    } catch {
+      return false;
+    }
+  }, "expected a valid IANA timezone, for example Africa/Lagos or America/New_York"),
+);
+export const qualificationWeightsSchema = z
+  .object({
+    need: z.number().min(0).default(30),
+    intent: z.number().min(0).default(25),
+    fit: z.number().min(0).default(15),
+    activity: z.number().min(0).default(5),
+    value: z.number().min(0).default(5),
+    contact: z.number().min(0).default(10),
+    confidence: z.number().min(0).default(10),
+  })
+  .strict();
 export const settingsSchema = z
   .object({
     mode: z.enum(["research", "approval", "autonomous"]).default("research"),
@@ -162,19 +193,7 @@ export const settingsSchema = z
       ]),
     languages: z.array(z.string().max(50)).min(1).default(["English"]),
     businessSizes: z.array(z.string().max(80)).default(["small business", "medium business"]),
-    timezones: z
-      .record(
-        z.string(),
-        z.string().refine((v) => {
-          try {
-            new Intl.DateTimeFormat("en", { timeZone: v });
-            return true;
-          } catch {
-            return false;
-          }
-        }, "Use a valid IANA timezone"),
-      )
-      .default({}),
+    timezones: recipientTimezonesSchema.default({}),
     strategies: z.array(discoveryStrategySchema).max(30).default(defaultStrategies()),
     tone: z.enum(["direct", "friendly", "formal"]).default("direct"),
     messageMaxWords: z.number().int().min(60).max(400).default(160),
@@ -194,17 +213,7 @@ export const settingsSchema = z
     groqRpd: z.number().int().min(1).max(10000).default(900),
     groqTpm: z.number().int().min(1000).max(1000000).default(7000),
     groqTpd: z.number().int().min(1000).max(10000000).default(180000),
-    weights: z
-      .object({
-        need: z.number().min(0).default(30),
-        intent: z.number().min(0).default(25),
-        fit: z.number().min(0).default(15),
-        activity: z.number().min(0).default(5),
-        value: z.number().min(0).default(5),
-        contact: z.number().min(0).default(10),
-        confidence: z.number().min(0).default(10),
-      })
-      .prefault({}),
+    weights: qualificationWeightsSchema.prefault({}),
     followupDays: z.array(z.number().int().min(1).max(60)).max(3).default([4, 10]),
     businessHours: z
       .object({
@@ -214,16 +223,7 @@ export const settingsSchema = z
       })
       .refine((v) => v.start < v.end, "Start must precede end")
       .default({ start: 9, end: 17, weekdays: [1, 2, 3, 4, 5] }),
-    countryPolicies: z
-      .record(
-        z.string(),
-        z.object({
-          enabled: z.boolean(),
-          basis: z.enum(["explicit_opt_in", "reviewed_business_contact"]),
-          reviewNote: z.string().max(2000),
-        }),
-      )
-      .default({}),
+    countryPolicies: z.record(z.string().min(2).max(100), countryPolicySchema).default({}),
     emailProvider: z.enum(["resend", "brevo", "gmail", "smtp"]).default("resend"),
     providerAllowsBusinessOutreach: z.boolean().default(false),
     providerPolicyUrl: z.string().max(1000).default(""),

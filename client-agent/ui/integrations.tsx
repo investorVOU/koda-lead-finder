@@ -5,8 +5,9 @@ const copy = (value: string) => navigator.clipboard.writeText(value);
 export function OperationControls({ act }: { act: any }) {
   const [state, setState] = useState<any>(null);
   const [confirmation, setConfirmation] = useState("");
+  const [error, setError] = useState("");
   useEffect(() => {
-    const load = () => void api("/operation").then(setState);
+    const load = () => void api("/operation").then((value) => { setState(value); setError(""); }).catch((e) => setError(e.message));
     load();
     const id = setInterval(load, 10000);
     return () => clearInterval(id);
@@ -16,32 +17,33 @@ export function OperationControls({ act }: { act: any }) {
       async () => setState(await api("/operation", "POST", { action, confirmation })),
       "Operating state updated",
     );
-  if (!state) return null;
+  if (!state) return <p role="status">{error || "Loading agent status…"}</p>;
+  const running = !state.paused && !state.emergencyStop;
   return (
     <section className="panel operation-controls">
-      <h3>Operating state: {state.label}</h3>
+      <h3>{state.live ? "Live autonomous · Running" : `${state.label}${running ? " · Running" : ""}`}</h3>
+      {error && <p role="alert">{error}</p>}
       <p className="muted">
-        Saved in PostgreSQL · {state.worker.filter((x: any) => x.healthy).length} healthy worker(s).
-        Research and dry run can discover, scrape, analyze, store, export and prepare messages.
-        Client sends require confirmed live operation and recipient eligibility.
+        {state.live
+          ? "Discovery, contact extraction and eligible client communication are running automatically."
+          : "Discovery and message preparation follow the selected mode. Client sending requires confirmed live operation and recipient eligibility."}
+        {" "}{state.worker.some((x: any) => x.healthy) ? "Worker online." : "Waiting for a healthy worker."}
       </p>
       <div className="toolbar">
-        {[
-          ["start", "Start agent"],
-          ["pause", "Pause"],
-          ["resume", "Resume"],
-          ["research", "Research only"],
-          ["dry-run", "Dry run"],
-        ].map(([value, label]) => (
-          <button key={value} onClick={() => change(value)}>
-            {label}
-          </button>
-        ))}
+        {running && <button onClick={() => change("pause")}>Pause agent</button>}
+        {state.paused && !state.emergencyStop && <button onClick={() => change("resume")}>Resume agent</button>}
         <button className="danger" onClick={() => change("emergency-stop")}>
           Emergency stop
         </button>
       </div>
       <details>
+        <summary>Change operating mode</summary>
+        <div className="toolbar">
+          <button onClick={() => change("research")}>Research only</button>
+          <button onClick={() => change("dry-run")}>Dry run</button>
+        </div>
+      </details>
+      {!state.live && <details>
         <summary>Enable live autonomous communication</summary>
         <p>
           Eligible messages and routine replies will send automatically without individual draft
@@ -64,7 +66,7 @@ export function OperationControls({ act }: { act: any }) {
         >
           Confirm live autonomous mode
         </button>
-      </details>
+      </details>}
     </section>
   );
 }

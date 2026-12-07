@@ -685,3 +685,33 @@ test("full dry-run workflow composes evidence-based outreach without any transpo
     "interested",
   );
 });
+test("jurisdiction policy schemas accept recommended defaults and reject exact invalid fields", async () => {
+  const configModule = await import("../src/config.js");
+  const policy = {
+    countryPolicies: {
+      Nigeria: { enabled: true, basis: "reviewed_business_contact", reviewNote: "Operator-reviewed Nigerian jurisdiction policy." },
+      "United States": { enabled: true, basis: "explicit_opt_in", reviewNote: "Operator-reviewed United States opt-in policy." },
+      "United Kingdom": { enabled: true, basis: "reviewed_business_contact", reviewNote: "Operator-reviewed United Kingdom policy." },
+      Canada: { enabled: true, basis: "reviewed_business_contact", reviewNote: "Operator-reviewed Canada policy." },
+      "United Arab Emirates": { enabled: true, basis: "reviewed_business_contact", reviewNote: "Operator-reviewed UAE policy." },
+      "South Africa": { enabled: true, basis: "reviewed_business_contact", reviewNote: "Operator-reviewed South Africa policy." },
+    },
+    timezones: {
+      Nigeria: "Africa/Lagos", "United States": "America/New_York", "United Kingdom": "Europe/London",
+      Canada: "America/Toronto", "United Arab Emirates": "Asia/Dubai", "South Africa": "Africa/Johannesburg",
+    },
+    strategies: [{
+      id: "nigeria", name: "Nigeria", enabled: true, countries: ["Nigeria"], cities: [], industries: ["real estate"],
+      preferredServices: [], dailyDiscovery: 100, dailyOutreach: 10, dailyApiBudget: 5,
+      minScore: 70, minProjectValue: 0, currency: "NGN",
+    }],
+    weights: { need: 30, intent: 25, fit: 15, activity: 5, value: 5, contact: 10, confidence: 10 },
+  };
+  const parsed = configModule.settingsSchema.parse({ ...defaults, ...policy });
+  assert.equal(parsed.countryPolicies.Nigeria.enabled, true);
+  assert.equal(parsed.timezones["United States"], "America/New_York");
+
+  const result = configModule.settingsSchema.safeParse({ ...defaults, timezones: { Nigeria: "Definitely/Not_A_Timezone" } });
+  assert.equal(result.success, false);
+  if (!result.success) assert.ok(result.error.issues.some((issue) => issue.path.join(".") === "timezones.Nigeria"));
+});

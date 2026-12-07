@@ -10,7 +10,16 @@ export async function api(path: string, method = "GET", body?: unknown) {
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
   const data = await response.json();
-  if (!response.ok) throw new Error(data.error ?? "Request failed");
+  if (!response.ok) {
+    if (Array.isArray(data.fields) && data.fields.length) {
+      const details = data.fields.map(
+        (field: { path?: string; invalidValue?: unknown; message?: string }) =>
+          `${field.path || "request"}: invalid value ${String(field.invalidValue ?? "missing")}; ${field.message || "invalid format"}`,
+      ).join("\n");
+      throw new Error(`${data.error || "Validation failed"}\n${details}`);
+    }
+    throw new Error(data.error ?? "Request failed");
+  }
   return data;
 }
 export async function download(path: string, body: unknown, name: string) {

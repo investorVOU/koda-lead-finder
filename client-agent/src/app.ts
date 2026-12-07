@@ -118,8 +118,18 @@ export async function buildApp(
   app.setErrorHandler((error, _req, reply) => {
     if (error instanceof z.ZodError)
       return reply.code(400).send({
-        error: "Invalid input",
-        fields: error.issues.map((x) => ({ path: x.path.join("."), message: x.message })),
+        error: "Validation failed",
+        fields: error.issues.map((x) => {
+          const path = x.path.length ? x.path.join(".") : "request";
+          const issue = x as unknown as { input?: unknown };
+          const invalid = issue.input;
+          const invalidValue = invalid === undefined
+            ? "missing"
+            : typeof invalid === "string"
+              ? JSON.stringify(invalid)
+              : JSON.stringify(invalid);
+          return { path, invalidValue, message: x.message };
+        }),
       });
     const err = error as { statusCode?: number; message?: string };
     const status = err.statusCode && err.statusCode < 500 ? err.statusCode : 500;
@@ -526,6 +536,22 @@ export async function buildApp(
     const id = uuid.parse((req.params as any).id);
     await enqueue(db, "compose", { businessId: id }, `manual-compose:${id}:${Date.now()}`);
     return { ok: true };
+  });
+  app.post("/api/leads/:id/send-mail", async (req) => {
+    const id = uuid.parse((req.params as any).id);
+    await enqueue(db, "compose", { businessId: id }, `manual-send-mail:${id}:${Date.now()}`);
+    await activity(db, "outreach", "Owner requested email preparation and sending checks", id);
+    return { ok: true };
+  });
+  app.post("/api/leads/send-mail", async (req) => {
+    const input = z.object({ ids: z.array(z.string().uuid()).max(100).default([]) }).parse(req.body);
+    let queued = 0;
+    for (const id of input.ids) {
+      await enqueue(db, "compose", { businessId: id }, `manual-send-mail:${id}:${Date.now()}`);
+      queued++;
+    }
+    await activity(db, "outreach", "Owner requested bulk email preparation", null, { queued });
+    return { ok: true, queued };
   });
   app.post("/api/messages/:id/approve", async (req) => {
     await approve(db, c, uuid.parse((req.params as any).id));

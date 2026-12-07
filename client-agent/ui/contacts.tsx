@@ -195,19 +195,41 @@ export function BusinessContacts({ lead }: { lead: any }) {
   };
   return (
     <div className="business-contacts">
-      {(lead.contacts ?? []).slice(0, 8).map((ct: any) => (
-        <div key={ct.id}>
-          <small>{ct.channel}</small>
-          <span className="wrap-code">{ct.address}</span>{" "}
-          <button
-            className="text"
-            aria-label={`Copy ${ct.address}`}
-            onClick={() => void copy(ct.address)}
-          >
-            Copy
-          </button>
-        </div>
-      ))}
+      {(lead.contacts ?? []).slice(0, 8).map((ct: any) => {
+        const phone = ct.address.replace(/[^\d]/g, "");
+        const whatsappMessage = `Hello ${lead.name} team, I found your business and would like to discuss a possible website or software project. Could we speak briefly?`;
+        return (
+          <div key={ct.id}>
+            <small>{ct.channel}</small>
+            <span className="wrap-code">{ct.address}</span>{" "}
+            <button
+              className="text"
+              aria-label={`Copy ${ct.address}`}
+              onClick={() => void copy(ct.address)}
+            >
+              Copy
+            </button>
+            {["phone", "whatsapp"].includes(ct.channel) && phone && (
+              <a
+                className="text"
+                href={`https://wa.me/${phone}?text=${encodeURIComponent(whatsappMessage)}`}
+                target="_blank"
+                rel="noreferrer"
+              >
+                WhatsApp
+              </a>
+            )}
+            {ct.channel === "email" && (
+              <button
+                className="text"
+                onClick={() => void api(`/leads/${lead.id}/send-mail`, "POST", {}).then(() => setNotice("Email queued for sending checks")).catch((e) => setNotice(e.message))}
+              >
+                Send mail
+              </button>
+            )}
+          </div>
+        );
+      })}
       <small>
         {notice ||
           `${lead.scraping?.state ?? "pending"}: ${lead.scraping?.reason ?? "Contact extraction queued"}`}

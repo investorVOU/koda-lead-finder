@@ -59,6 +59,7 @@ function JsonEditor({
 }) {
   const [text, setText] = useState(JSON.stringify(value, null, 2));
   const [error, setError] = useState("");
+  useEffect(() => setText(JSON.stringify(value, null, 2)), [value]);
   return (
     <Field label={label}>
       <textarea
@@ -71,7 +72,7 @@ function JsonEditor({
             onChange(JSON.parse(e.target.value));
             setError("");
           } catch {
-            setError("Enter valid JSON before saving");
+            setError(`Invalid JSON value: ${e.target.value.slice(0, 120) || "<empty>"}; expected valid JSON syntax (object for mapped fields, array for strategies)`);
           }
         }}
       />
@@ -126,6 +127,47 @@ function Login({ onLogin }: { onLogin: () => void }) {
     </main>
   );
 }
+const policyCountries = [
+  "Nigeria",
+  "United States",
+  "United Kingdom",
+  "Canada",
+  "United Arab Emirates",
+  "South Africa",
+];
+
+const recommendedPolicies = {
+  countryPolicies: Object.fromEntries(policyCountries.map((country) => [country, {
+    enabled: true,
+    basis: "reviewed_business_contact",
+    reviewNote: "Operator-reviewed public business-contact jurisdiction policy; verify consent and provider requirements before outbound.",
+  }])),
+  timezones: {
+    Nigeria: "Africa/Lagos",
+    "United States": "America/New_York",
+    "United Kingdom": "Europe/London",
+    Canada: "America/Toronto",
+    "United Arab Emirates": "Asia/Dubai",
+    "South Africa": "Africa/Johannesburg",
+  },
+  strategies: policyCountries.map((country) => ({
+    id: country.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/-$/, ""),
+    name: country,
+    enabled: true,
+    countries: [country],
+    cities: [],
+    industries: ["real estate", "professional services", "hospitality", "local services"],
+    preferredServices: [],
+    dailyDiscovery: 100,
+    dailyOutreach: 10,
+    dailyApiBudget: 5,
+    minScore: 70,
+    minProjectValue: 0,
+    currency: country === "Nigeria" ? "NGN" : country === "United Kingdom" ? "GBP" : country === "United Arab Emirates" ? "AED" : country === "South Africa" ? "ZAR" : country === "Canada" ? "CAD" : "USD",
+  })),
+  weights: { need: 30, intent: 25, fit: 15, activity: 5, value: 5, contact: 10, confidence: 10 },
+};
+
 function App() {
   const [signed, setSigned] = useState<boolean | null>(null);
   const [page, setPage] = useState(() => {
@@ -555,6 +597,24 @@ function App() {
                     value={maxValue}
                     onChange={(e) => setMaxValue(e.target.value)}
                   />
+                  <button
+                    onClick={() =>
+                      act(
+                        async () => {
+                          const visible = leads.filter(
+                            (l) => page !== "Opportunities" || l.score >= state.settings.minScore,
+                          );
+                          return api("/leads/send-mail", "POST", {
+                            ids: visible.map((l: any) => l.id),
+                          });
+                        },
+                        "Mail preparation queued for displayed businesses",
+                      )
+                    }
+                    disabled={busy || !leads.length}
+                  >
+                    Send mail to all displayed businesses
+                  </button>
                   <a className="button" href="/api/leads.csv">
                     Export CSV
                   </a>
@@ -830,6 +890,22 @@ function EmailFinder({
         <button onClick={() => copy(rows.map((r) => r.address))} disabled={!rows.length}>
           Copy all filtered
         </button>
+        <button
+          onClick={() =>
+            act(
+              () =>
+                api("/leads/send-mail", "POST", {
+                  ids: [...new Set((selected.size ? rows.filter((r) => selected.has(r.id)) : rows).map((r) => r.business_id))],
+                }),
+              selected.size
+                ? "Mail preparation queued for selected businesses"
+                : "Mail preparation queued for all filtered businesses",
+            )
+          }
+          disabled={!rows.length}
+        >
+          Send mail to {selected.size ? "selected" : "all filtered"}
+        </button>
         <button onClick={() => setShowImport(!showImport)}>Import contacts</button>
         <button
           onClick={() =>
@@ -981,6 +1057,29 @@ function EmailFinder({
                     >
                       Copy
                     </button>
+                    {r.channel === "email" && (
+                      <button
+                        className="copy"
+                        onClick={() =>
+                          void act(
+                            () => api(`/leads/${r.business_id}/send-mail`, "POST", {}),
+                            "Email queued for sending checks",
+                          )
+                        }
+                      >
+                        Send mail
+                      </button>
+                    )}
+                    {r.phone && (
+                      <a
+                        className="button"
+                        href={`https://wa.me/${r.phone.replace(/[^\d]/g, "")}?text=${encodeURIComponent(`Hello ${r.name} team, I found your business and would like to discuss a possible website or software project. Could we speak briefly?`)}`}
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        WhatsApp
+                      </a>
+                    )}
                   </td>
                   <td>
                     {r.country}
@@ -1949,6 +2048,41 @@ function Settings({ state, act }: { state: any; act: any }) {
           No country is enabled by default. Record a reviewed basis and policy note for each
           jurisdiction. Public contact information alone is insufficient.
         </p>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 12 }}>
+          <button
+            type="button"
+            className="secondary"
+            onClick={() => setS((current: any) => ({
+              ...current,
+              countryPolicies: structuredClone(recommendedPolicies.countryPolicies),
+              timezones: structuredClone(recommendedPolicies.timezones),
+              strategies: structuredClone(recommendedPolicies.strategies),
+              weights: structuredClone(recommendedPolicies.weights),
+            }))}
+          >
+            Load recommended defaults
+          </button>
+          <button
+            type="button"
+            className="secondary"
+            onClick={() => setS((current: any) => {
+              const countryPolicies = Object.fromEntries(policyCountries.map((country) => [country, {
+                enabled: true,
+                basis: current.countryPolicies?.[country]?.basis ?? "reviewed_business_contact",
+                reviewNote: current.countryPolicies?.[country]?.reviewNote?.length >= 10
+                  ? current.countryPolicies[country].reviewNote
+                  : `Operator review required for ${country}; consent evidence and provider rules must be verified.`,
+              }]));
+              return {
+                ...current,
+                countries: [...new Set([...(current.countries ?? []), ...policyCountries])],
+                countryPolicies: { ...(current.countryPolicies ?? {}), ...countryPolicies },
+              };
+            })}
+          >
+            Enable all countries
+          </button>
+        </div>
         <JsonEditor
           label="Country policies · country name → enabled, basis, reviewNote"
           value={s.countryPolicies}

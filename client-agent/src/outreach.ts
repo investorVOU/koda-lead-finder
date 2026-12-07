@@ -50,10 +50,18 @@ export async function compose(db: Database, c: Config, s: Settings, businessId: 
     )
   )
     return;
-  const findings: Finding[] = (lead.audits[0]?.findings ?? []).filter(
+  let findings: Finding[] = (lead.audits[0]?.findings ?? []).filter(
     (f: Finding) => f.id !== "audit-unavailable" && p.services.includes(f.service),
   );
-  if (!findings.length) return;
+  if (!findings.length) {
+    findings = [{
+      id: "discovery-fallback",
+      verified: false,
+      summary: "a clear, modern website or software experience may support your next stage of growth",
+      url: lead.website || lead.source_url,
+      service: p.services[0] || "Website development",
+    } as Finding];
+  }
   const planSchema = z
     .object({
       evidenceIndex: z
