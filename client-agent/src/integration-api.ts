@@ -11,6 +11,7 @@ import { sendEmail, sendWhatsApp } from "./providers.js";
 import { apiJson } from "./network.js";
 import { searchBusinesses, searchHealth } from "./search.js";
 import { syncTelegramCommands } from "./telegram-agent.js";
+import { senderIdentity } from "./email-identity.js";
 
 const session = (req: any) => req.session.digest as string;
 export function integrationApi(app: FastifyInstance, db: Database, base: Config) {
@@ -42,6 +43,8 @@ export function integrationApi(app: FastifyInstance, db: Database, base: Config)
     const { provider } = z
       .object({ provider: z.enum(["resend", "gmail", "smtp", "brevo"]) })
       .parse(req.body);
+    const candidate = await runtimeConfig(db, base, provider);
+    senderIdentity(candidate, provider);
     await db.query(
       "UPDATE settings SET value=jsonb_set(value,'{emailProvider}',$1::jsonb),updated_at=now() WHERE id=true",
       [JSON.stringify(provider)],
@@ -214,7 +217,7 @@ export function integrationApi(app: FastifyInstance, db: Database, base: Config)
       redirect_uri: `${base.APP_URL}/api/integrations/gmail/oauth/callback`,
       response_type: "code",
       scope:
-        "https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/auth/gmail.readonly",
+        "https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.settings.basic",
       access_type: "offline",
       prompt: "consent",
       state,
@@ -290,12 +293,13 @@ export function integrationApi(app: FastifyInstance, db: Database, base: Config)
     "/api/integrations/email/verify/start",
     { config: { rateLimit: { max: 3, timeWindow: "1 hour" } } },
     async (req) => {
-      z.object({ confirmation: z.literal("SEND OWNER VERIFICATION EMAIL") }).parse(req.body);
-      const c = await runtimeConfig(db, base);
+      const { provider } = z.object({ confirmation: z.literal("SEND OWNER VERIFICATION EMAIL"), provider: z.enum(["resend","gmail","brevo","smtp"]).optional() }).parse(req.body);
+      const c = await runtimeConfig(db, base, provider);
+      const selected = provider ?? (await settings(db)).emailProvider;
       const to = z.string().email().parse(c.integrations.EMAIL_REPLY_TO);
       const code = token().slice(0, 12);
       const id = await newChallenge(req, "owner-email", { to, codeHash: hash(code), attempts: 0 });
-      await sendEmail({ ...c, OUTBOUND_ENABLED: "true", DRY_RUN: "false" }, await settings(db), {
+      await sendEmail({ ...c, OUTBOUND_ENABLED: "true", DRY_RUN: "false" }, { ...await settings(db), emailProvider: selected }, {
         id: randomUUID(),
         to,
         subject: "Verify your KodarAi owner mailbox",
@@ -332,15 +336,15 @@ export function integrationApi(app: FastifyInstance, db: Database, base: Config)
     "/api/integrations/email/test-send",
     { config: { rateLimit: { max: 3, timeWindow: "1 hour" } } },
     async (req) => {
-      z.object({ confirmation: z.literal("SEND TEST TO VERIFIED OWNER") }).parse(req.body);
+      const { provider } = z.object({ confirmation: z.literal("SEND TEST TO VERIFIED OWNER"), provider: z.enum(["resend","gmail","brevo","smtp"]).optional() }).parse(req.body);
       const destination = (await db.query("SELECT * FROM operator_destinations WHERE kind='email'"))
         .rows[0];
       if (!destination)
         throw Object.assign(new Error("Verify your owner mailbox first"), { statusCode: 400 });
-      const c = await runtimeConfig(db, base);
+      const c = await runtimeConfig(db, base, provider);
       const receipt = await sendEmail(
         { ...c, OUTBOUND_ENABLED: "true", DRY_RUN: "false" },
-        await settings(db),
+        { ...await settings(db), ...(provider ? { emailProvider: provider } : {}) },
         {
           id: randomUUID(),
           to: unseal(destination.encrypted_address, base.ENCRYPTION_KEY),

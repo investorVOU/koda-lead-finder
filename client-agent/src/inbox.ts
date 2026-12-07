@@ -9,6 +9,7 @@ import { seal, unseal, hash } from "./security.js";
 import { enqueue } from "./queue.js";
 import { apiJson } from "./network.js";
 import { gmailToken } from "./providers.js";
+import { mailbox } from "./email-identity.js";
 import { providerHealth } from "./outreach.js";
 import { aiJson } from "./ai.js";
 import {
@@ -27,6 +28,7 @@ export const inboundSchema = z.object({
   from: z.string().min(3).max(500),
   text: z.string().max(30000),
   subject: z.string().max(300).default(""),
+  to: z.string().email().optional(),
   threadId: z.string().max(500).optional(),
   messageId: z.string().max(500).optional(),
   inReplyTo: z.string().max(500).optional(),
@@ -296,6 +298,9 @@ export async function processEvent(db: Database, c: Config, s: Settings, eventId
       );
       if (result.error || !result.data) throw new Error("Unable to fetch incoming Resend message");
       const data = result.data as any;
+      const target = c.integrations.RESEND_REPLY_TO?.toLowerCase();
+      if (target && (Array.isArray(data.to) ? data.to : [data.to]).some((to: string) => String(to).toLowerCase() === target))
+        await db.query("INSERT INTO cursors(key,value) VALUES('email-inbound:resend',$1) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value", [JSON.stringify({mailboxHash:hash(target),credentialHash:hash(c.integrations.RESEND_WEBHOOK_SECRET??""),at:new Date().toISOString()})]);
       const from =
         String(data.from ?? payload.data.from).match(/<([^>]+)>/)?.[1] ??
         String(data.from ?? payload.data.from);
@@ -363,6 +368,8 @@ function gmailText(part: any): string {
 export async function pollGmail(db: Database, c: Config) {
   if (!c.integrations.GMAIL_REFRESH_TOKEN) return;
   const access = await gmailToken(c);
+  const profile = await apiJson("https://gmail.googleapis.com/gmail/v1/users/me/profile", { headers: { Authorization: `Bearer ${access}` } });
+  const mailboxHash = hash(mailbox(profile.emailAddress));
   const data = await apiJson(
     "https://gmail.googleapis.com/gmail/v1/users/me/messages?q=in%3Ainbox%20newer_than%3A7d&maxResults=50",
     { headers: { Authorization: `Bearer ${access}` } },
@@ -398,4 +405,5 @@ export async function pollGmail(db: Database, c: Config) {
     });
   }
   await db.query("INSERT INTO cursors(key,value) VALUES('gmail-last-success',$1) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value", [JSON.stringify({ at: new Date().toISOString() })]);
+  await db.query("INSERT INTO cursors(key,value) VALUES('gmail-mailbox',$1) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value", [JSON.stringify({mailboxHash,at:new Date().toISOString()})]);
 }

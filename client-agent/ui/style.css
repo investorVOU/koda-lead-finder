@@ -56,6 +56,12 @@ button.primary {
 button.primary:hover {
   background: #124f3d;
 }
+.whatsapp-button, .button.whatsapp-button { background: #128c50; border-color: #128c50; color: white; font-weight: 600; text-decoration: none; }
+.whatsapp-button:hover, .button.whatsapp-button:hover { background: #096b3b; border-color: #096b3b; }
+.email-button, .button.email-button { background: #215ab5; border-color: #215ab5; color: white; font-weight: 600; text-decoration: none; }
+.email-button:hover, .button.email-button:hover { background: #17448d; border-color: #17448d; }
+.kanban-card .toolbar { gap: 8px; }
+.communication-progress .finding p { color: #334c3d; }
 input,
 select,
 textarea {

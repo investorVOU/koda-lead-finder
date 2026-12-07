@@ -84,18 +84,26 @@ function IntegrationCard({
 }) {
   const [enabled, setEnabled] = useState(item.enabled);
   const [values, setValues] = useState<Record<string, string | null>>({});
+  const [saveStatus,setSaveStatus]=useState("Saved");
+  useEffect(()=>setEnabled(item.enabled),[item.enabled]);
   const [pair, setPair] = useState<any>(null);
   const [query, setQuery] = useState("car dealerships in Lagos Nigeria");
   const [results, setResults] = useState<any>(null);
   const [templates, setTemplates] = useState<any[]>([]);
   const [selectedTemplate, setSelectedTemplate] = useState("");
   const [ownerConfirmation, setOwnerConfirmation] = useState(false);
+  const [emailChallenge, setEmailChallenge] = useState("");
+  const [emailCode, setEmailCode] = useState("");
   const save = () =>
     run(async () => {
+      setSaveStatus("Saving");
+      try {
       await api(`/integrations/${item.id}`, "PUT", { enabled, revision: item.revision, values });
       setValues({});
       await refresh();
+      setSaveStatus("Saved");
       return { detail: "Configuration saved. Changes apply to the next request/job." };
+      } catch(e) {setSaveStatus("Save failed");throw e;}
     });
   return (
     <details className="panel integration-card">
@@ -108,7 +116,7 @@ function IntegrationCard({
         {stamp(item.webhookVerifiedAt)}.
       </p>
       <label className="check">
-        <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
+        <input type="checkbox" checked={enabled} onChange={(e) => {setEnabled(e.target.checked);setSaveStatus("Unsaved changes");}} />
         Enable {item.name}
       </label>
       <div className="integration-fields">
@@ -122,22 +130,36 @@ function IntegrationCard({
                 : `Not configured (${f.source})`}
             </small>
             <div className="toolbar">
-              <input
+              {f.options ? <select aria-label={f.label} value={values[f.key] ?? ""} onChange={(e) => setValues({...values,[f.key]:e.target.value})}>
+                <option value="">{f.configured ? "Keep saved choice" : "Choose a value"}</option>
+                {f.options.map((option:string)=><option key={option} value={option}>{option}</option>)}
+              </select> : <input
                 autoComplete="off"
                 type={f.secret ? "password" : "text"}
-                value={values[f.key] ?? ""}
+                value={Object.hasOwn(values,f.key) ? values[f.key] ?? "" : f.secret ? "" : f.value ?? ""}
                 placeholder={
                   f.configured ? "•••••••• — leave blank to preserve" : (f.default ?? "Enter value")
                 }
-                onChange={(e) => setValues({ ...values, [f.key]: e.target.value })}
-              />
-              <button onClick={() => setValues({ ...values, [f.key]: null })}>Clear</button>
+                onChange={(e) => {setValues({ ...values, [f.key]: e.target.value });setSaveStatus("Unsaved changes");}}
+              />}
+              <button onClick={() => {setValues({ ...values, [f.key]: null });setSaveStatus("Unsaved changes");}}>Clear</button>
               {values[f.key] === null && <small>Will clear on Save</small>}
             </div>
           </label>
         ))}
       </div>
+      {["resend","gmail","brevo","smtp"].includes(item.id) && <section>
+        <h4>Sender & reply monitoring</h4>
+        <p>{item.replyMonitoring?.detail}</p>
+        <label className="check"><input type="checkbox" checked={ownerConfirmation} onChange={(e)=>setOwnerConfirmation(e.target.checked)}/>I request an operator verification/test email. This does not contact prospects or change the active provider.</label>
+        <div className="toolbar">
+          <button disabled={!ownerConfirmation} onClick={()=>run(async()=>{const result=await api("/integrations/email/verify/start","POST",{provider:item.id,confirmation:"SEND OWNER VERIFICATION EMAIL"});setEmailChallenge(result.id);return result;})}>Verify this Reply-To mailbox</button>
+          <button disabled={!ownerConfirmation||!item.verifiedEmail} onClick={()=>run(()=>api("/integrations/email/test-send","POST",{provider:item.id,confirmation:"SEND TEST TO VERIFIED OWNER"}))}>Send test email with {item.name}</button>
+        </div>
+        {emailChallenge && <div className="toolbar"><input aria-label={`${item.name} mailbox verification code`} value={emailCode} onChange={e=>setEmailCode(e.target.value)} placeholder="Code from your mailbox"/><button onClick={()=>run(()=>api("/integrations/email/verify/confirm","POST",{id:emailChallenge,code:emailCode}))}>Confirm mailbox</button></div>}
+      </section>}
       <div className="toolbar">
+        <span role="status">{saveStatus}</span>
         <button className="primary" onClick={save}>
           Save configuration
         </button>
@@ -541,7 +563,7 @@ export function Integrations({ state, act }: { state: any; act: any }) {
       {data?.integrations.map((item: any) => (
         <IntegrationCard
           key={`${item.id}:${item.revision}`}
-          item={item}
+          item={{...item,verifiedEmail:data.verifiedEmail}}
           refresh={refresh}
           run={run}
         />

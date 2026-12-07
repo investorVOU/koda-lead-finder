@@ -1,6 +1,7 @@
 import type { Config, Profile, Settings } from "./config.js";
 import { addressHash, hash } from "./security.js";
 import type { Db } from "./db.js";
+import { senderApproval, replyMonitoring } from "./email-identity.js";
 
 export function withinHours(timezone: string | null, s: Settings, now = new Date()) {
   if (!timezone) return false;
@@ -161,8 +162,8 @@ export async function eligible(
     return no("Country policy requires explicit opt-in");
   if (contact.channel === "email") {
     if (
-      !s.senderVerified ||
-      !s.monitoredMailbox ||
+      !senderApproval(c, s) ||
+      !(await replyMonitoring(db, c, s)).ready ||
       !c.integrations.EMAIL_FROM ||
       !c.integrations.EMAIL_REPLY_TO
     )

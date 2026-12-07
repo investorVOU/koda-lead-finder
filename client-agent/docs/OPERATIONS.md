@@ -1,5 +1,55 @@
 # Deployment and operation
 
+## Independent email identities
+
+Settings → Integrations now keeps separate `RESEND_FROM`/`RESEND_REPLY_TO`,
+`GMAIL_FROM`/`GMAIL_REPLY_TO`, `BREVO_FROM`/`BREVO_REPLY_TO` and
+`SMTP_FROM`/`SMTP_REPLY_TO`. Save and test each provider separately, then select
+“Use for email”. Connection and owner-test buttons never change the active provider.
+Credentials remain encrypted with the existing ENCRYPTION_KEY. Do not rotate that key.
+
+No new SQL is needed for sender identities: existing encrypted integration records and
+cursors are reused. On first configuration load, the currently selected provider is
+recorded as the owner of legacy EMAIL_FROM/EMAIL_REPLY_TO environment fallbacks.
+Those values do not leak into another provider after switching. Legacy EMAIL_FROM and
+EMAIL_REPLY_TO inside an encrypted provider record still belong to that record. Explicit
+provider fields take precedence; blank inputs preserve values and Clear removes fallback.
+
+Confirm each provider's `*_SENDER_VERIFIED` after checking its authorized sender.
+Gmail checks the connected account or an accepted Send As alias (reconnect OAuth for
+gmail.settings.basic when using aliases). Resend checks verified sending domains;
+send-only API keys cannot inspect domains and must be tested using owner test mail.
+Resend still authorizes From at submission. Brevo checks active sender registration.
+SMTP login cannot prove an arbitrary From is authorized; verify it with the mail host
+and send an owner test. Existing legacy sender/mailbox confirmations remain valid only
+for the legacy provider, preserving the current Resend setup.
+
+Choose `*_REPLY_MONITOR` independently: `manual` explicitly confirms owner monitoring;
+`gmail` requires the exact Reply-To to match the connected mailbox's successful polling;
+`resend` requires an authenticated received event for that Reply-To; `gateway` requires
+authenticated matching recipient evidence. Manual monitoring does not imply automatic
+reply processing. Gmail polling and Resend webhooks remain connected when another
+provider is selected for outbound messages.
+
+SMTP/Brevo gateways POST normalized inbound email to `/api/webhooks/email/smtp` or
+`/api/webhooks/email/brevo` using that provider's `*_INBOUND_WEBHOOK_SECRET`,
+`x-agent-timestamp` (Unix seconds) and `x-agent-signature` (sha256 HMAC of
+`timestamp.rawBody`, same contract as the existing gateway). Include `to`, `from`,
+`provider`, `id`, `channel: "email"`, `text`, and optional subject/thread headers.
+Native Brevo payloads need an adapter. Existing `/api/webhooks/smtp` remains supported;
+legacy shared gateway environment credentials stay with their original provider
+(SMTP when legacy outbound is Resend). Sending domains alone do not enable inbound mail.
+
+The sales pipeline opens each business's Email, WhatsApp manual and Communication
+progress tabs. Prefills use actual research; an external compose window is not delivery
+confirmation. Progress lists live gates, contact eligibility, extraction, AI state,
+jobs, errors and provider submissions. Consent, suppression, quota, live-mode and
+ambiguous-submission safeguards continue to apply.
+
+Provider references: [Resend domains](https://resend.com/docs/api-reference/domains/list-domains),
+[Gmail aliases](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.settings.sendAs/list),
+[Brevo senders](https://developers.brevo.com/docs/getting-started-with-senders-and-domains).
+
 ## PostgreSQL
 
 Use a dedicated PostgreSQL database when possible. Run `npm run migrate` from this directory,

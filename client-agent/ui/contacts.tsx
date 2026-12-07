@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { api, download } from "./api";
-export function Contacts({ openBusiness }: { openBusiness: (id: string) => void }) {
+export function Contacts({ openBusiness }: { openBusiness: (id: string,tab?:string) => void }) {
   const [rows, setRows] = useState<any[]>([]);
   const [search, setSearch] = useState("");
   const [channel, setChannel] = useState("all");
@@ -153,6 +153,8 @@ export function Contacts({ openBusiness }: { openBusiness: (id: string) => void 
                     <strong className="wrap-code">{r.address}</strong>
                     <small>{r.channel}</small>
                     <button onClick={() => void copy([r.address])}>Copy</button>
+                    {r.channel==="email"&&<button className="email-button" onClick={()=>openBusiness(r.business_id,"Email")}>✉ Email</button>}
+                    {["phone","whatsapp"].includes(r.channel)&&<button className="whatsapp-button" onClick={()=>openBusiness(r.business_id,"WhatsApp manual")}>WhatsApp</button>}
                   </td>
                   <td>
                     <a href={r.source_url} target="_blank" rel="noreferrer">
@@ -183,7 +185,7 @@ export function Contacts({ openBusiness }: { openBusiness: (id: string) => void 
     </>
   );
 }
-export function BusinessContacts({ lead }: { lead: any }) {
+export function BusinessContacts({ lead,openCommunication }: { lead: any;openCommunication:(tab:string)=>void }) {
   const [notice, setNotice] = useState("");
   const copy = async (value: string) => {
     try {
@@ -196,8 +198,6 @@ export function BusinessContacts({ lead }: { lead: any }) {
   return (
     <div className="business-contacts">
       {(lead.contacts ?? []).slice(0, 8).map((ct: any) => {
-        const phone = ct.address.replace(/[^\d]/g, "");
-        const whatsappMessage = `Hello ${lead.name} team, I found your business and would like to discuss a possible website or software project. Could we speak briefly?`;
         return (
           <div key={ct.id}>
             <small>{ct.channel}</small>
@@ -209,28 +209,22 @@ export function BusinessContacts({ lead }: { lead: any }) {
             >
               Copy
             </button>
-            {["phone", "whatsapp"].includes(ct.channel) && phone && (
+            {["phone", "whatsapp"].includes(ct.channel) && (
               <button
                 type="button"
-                className="text"
-                onClick={() =>
-                  window.open(
-                    `https://wa.me/${phone}?text=${encodeURIComponent(whatsappMessage)}`,
-                    "_blank",
-                    "noopener,noreferrer",
-                  )
-                }
+                className="whatsapp-button"
+                onClick={() => openCommunication("WhatsApp manual")}
               >
                 WhatsApp
               </button>
             )}
             {ct.channel === "email" && (
               <button
-                className="text"
+                className="email-button"
                 title="Queues email preparation, then applies consent, activation, provider, suppression and delivery checks"
-                onClick={() => void api(`/leads/${lead.id}/send-mail`, "POST", {}).then(() => setNotice("Email preparation queued; consent, activation, provider and delivery checks will apply")).catch((e) => setNotice(e.message))}
+                onClick={() => openCommunication("Email")}
               >
-                Send mail
+                ✉ Email
               </button>
             )}
           </div>
@@ -285,6 +279,7 @@ export function ManualWhatsApp({ lead }: { lead: any }) {
             {ct.url ? (
               <button
                 type="button"
+                className="whatsapp-button"
                 onClick={() =>
                   window.open(ct.url, "_blank", "noopener,noreferrer")
                 }

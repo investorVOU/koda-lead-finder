@@ -6,6 +6,7 @@ import { RegionalPricing, ProspectPricing, RegionalMetrics } from "./regional";
 import { Integrations, OperationControls } from "./integrations";
 import { Contacts, BusinessContacts, ManualWhatsApp } from "./contacts";
 import { Diagnostics } from "./diagnostics";
+import {BusinessCommunication} from "./business-communication";
 
 const pages = [
   "Overview",
@@ -221,6 +222,7 @@ function App() {
   const [metrics, setMetrics] = useState<any>(null);
   const [leads, setLeads] = useState<any[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
+  const [selectedTab,setSelectedTab]=useState("Research");
   const [detail, setDetail] = useState<any>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -422,7 +424,7 @@ function App() {
           </div>
         )}
         {selected && detail ? (
-          <LeadDetail lead={detail} state={state} act={act} close={() => setSelected(null)} />
+          <LeadDetail lead={detail} state={state} act={act} initialTab={selectedTab} close={() => {setSelected(null);setSelectedTab("Research");}} />
         ) : (
           <>
             {page === "Overview" && (
@@ -555,7 +557,7 @@ function App() {
               </>
             )}
             {page === "Regional Pricing" && <RegionalPricing state={state} act={act} />}
-            {page === "Contacts" && <Contacts openBusiness={setSelected} />}
+            {page === "Contacts" && <Contacts openBusiness={(id,tab="Research")=>{setSelectedTab(tab);setSelected(id);}} />}
             {page === "Email Finder" && (
               <EmailFinder state={state} act={act} select={setSelected} />
             )}
@@ -705,7 +707,7 @@ function App() {
                               <td>{l.stage}</td>
                               <td>{l.opportunity?.service ?? "Research pending"}</td>
                               <td>
-                                <BusinessContacts lead={l} />
+                                <BusinessContacts lead={l} openCommunication={(tab)=>{setSelectedTab(tab);setSelected(l.id);}} />
                               </td>
                             </tr>
                           ))}
@@ -730,17 +732,17 @@ function App() {
                     {leads
                       .filter((l) => l.stage === s)
                       .map((l) => (
-                        <button
+                        <section
                           className="kanban-card"
                           key={l.id}
-                          onClick={() => setSelected(l.id)}
                         >
-                          <strong>{l.name}</strong>
+                          <button className="text business-link" onClick={()=>{setSelectedTab("Research");setSelected(l.id);}}><strong>{l.name}</strong></button>
                           <small>
                             {l.country} · {l.score}
                           </small>
                           <p>{l.opportunity?.service}</p>
-                        </button>
+                          <div className="toolbar"><button className="whatsapp-button" onClick={()=>{setSelectedTab("WhatsApp manual");setSelected(l.id);}}>WhatsApp</button><button className="email-button" onClick={()=>{setSelectedTab("Email");setSelected(l.id);}}>✉ Email</button><button onClick={()=>{setSelectedTab("Communication progress");setSelected(l.id);}}>Communication progress</button></div>
+                        </section>
                       ))}
                   </section>
                 ))}
@@ -1256,13 +1258,16 @@ function LeadDetail({
   state,
   act,
   close,
+  initialTab="Research",
 }: {
   lead: any;
   state: any;
   act: any;
   close: () => void;
+  initialTab?:string;
 }) {
-  const [tab, setTab] = useState("Research");
+  const [tab, setTab] = useState(initialTab);
+  useEffect(()=>setTab(initialTab),[initialTab,lead.id]);
   const [notes, setNotes] = useState(lead.notes);
   const [timezone, setTimezone] = useState(lead.timezone ?? "");
   const [reply, setReply] = useState("");
@@ -1320,6 +1325,8 @@ function LeadDetail({
           "Pricing & scope",
           "Contacts & eligibility",
           "WhatsApp manual",
+          "Email",
+          "Communication progress",
           "Conversation",
           "Proposals & results",
           "Notes",
@@ -1331,6 +1338,8 @@ function LeadDetail({
       </div>
       {tab === "Pricing & scope" && <ProspectPricing lead={lead} state={state} act={act} />}
       {tab === "WhatsApp manual" && <ManualWhatsApp lead={lead} />}
+      {tab === "Email" && <BusinessCommunication lead={lead}/>}
+      {tab === "Communication progress" && <BusinessCommunication lead={lead} progress/>}
       {tab === "Research" && (
         <>
           <section className="panel">

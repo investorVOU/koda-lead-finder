@@ -39,6 +39,7 @@ import { markWebhook } from "./integrations.js";
 import { manualWhatsAppApi } from "./manual-whatsapp.js";
 import { placesSearchBridge } from "./search.js";
 import { workerDiagnostics } from "./worker-health.js";
+import {businessCommunicationApi} from "./business-communication.js";
 
 const uuid = z.string().uuid();
 export async function buildApp(
@@ -88,6 +89,7 @@ export async function buildApp(
       path === "/api/login" ||
       path === "/api/integrations/gmail/oauth/callback" ||
       /^\/api\/webhooks\/(resend|whatsapp|smtp|provider|telegram)$/.test(path) ||
+      /^\/api\/webhooks\/email\/(smtp|brevo)$/.test(path) ||
       /^\/api\/unsubscribe\/[a-f0-9-]+$/.test(path);
     if (!path.startsWith("/api/") || publicRoute) return;
     const raw = req.cookies.client_agent_session;
@@ -219,6 +221,7 @@ export async function buildApp(
   app.get("/api/diagnostics", () => workerDiagnostics(db, c));
   integrationApi(app, db, base);
   manualWhatsAppApi(app, db, c);
+  businessCommunicationApi(app, db, c);
   app.post("/api/logout", async (req, reply) => {
     await db.query("DELETE FROM sessions WHERE digest=$1", [(req as any).session.digest]);
     reply.clearCookie("client_agent_session", { path: "/" });
@@ -802,7 +805,7 @@ export async function buildApp(
   app.post("/api/webhooks/smtp", async (req, reply) => {
     const timestamp = String(req.headers["x-agent-timestamp"] ?? "");
     const signature = String(req.headers["x-agent-signature"] ?? "");
-    const secret = c.integrations.INBOUND_WEBHOOK_SECRET ?? "";
+    const secret = c.integrations.SMTP_INBOUND_WEBHOOK_SECRET ?? "";
     if (
       Math.abs(Date.now() - Number(timestamp) * 1000) > 300000 ||
       !/^\d+$/.test(timestamp) ||
@@ -810,11 +813,13 @@ export async function buildApp(
     )
       return reply.code(401).send({ error: "Invalid signature" });
     const payload = inboundSchema.parse(req.body);
+    if (payload.to) await db.query("INSERT INTO cursors(key,value) VALUES('email-inbound:smtp',$1) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value", [JSON.stringify({mailboxHash:hash(payload.to.toLowerCase()),credentialHash:hash(secret),at:new Date().toISOString()})]);
     await storeEvent("smtp", payload.id, "incoming", { ...payload, provider: "smtp" });
     await markWebhook(db, "smtp");
     return { ok: true };
   });
   app.post("/api/webhooks/provider", async (req, reply) => {
+    const provider = z.enum(["brevo", "smtp", "gmail"]).parse((req.body as any)?.provider);
     const timestamp = String(req.headers["x-agent-timestamp"] ?? "");
     if (
       !/^\d+$/.test(timestamp) ||
@@ -822,7 +827,7 @@ export async function buildApp(
       !verifyMeta(
         `${timestamp}.${(req as any).rawBody}`,
         String(req.headers["x-agent-signature"] ?? ""),
-        c.integrations.INBOUND_WEBHOOK_SECRET ?? "",
+        c.integrations[`${provider.toUpperCase()}_INBOUND_WEBHOOK_SECRET`] ?? "",
       )
     )
       return reply.code(401).send({ error: "Invalid signature" });
@@ -838,6 +843,17 @@ export async function buildApp(
     await storeEvent(event.provider, event.id, event.kind, event, event.providerId);
     await markWebhook(db, event.provider);
     return { ok: true };
+  });
+  app.post("/api/webhooks/email/:provider", async (req, reply) => {
+    const provider = z.enum(["smtp", "brevo"]).parse((req.params as any).provider);
+    const timestamp = String(req.headers["x-agent-timestamp"] ?? "");
+    const secret = c.integrations[`${provider.toUpperCase()}_INBOUND_WEBHOOK_SECRET`] ?? "";
+    if (!secret || !/^\d+$/.test(timestamp) || Math.abs(Date.now()-Number(timestamp)*1000)>300000 || !verifyMeta(`${timestamp}.${(req as any).rawBody}`,String(req.headers["x-agent-signature"]??""),secret)) return reply.code(401).send({error:"Invalid signature"});
+    const payload = inboundSchema.extend({to:z.string().email(),channel:z.literal("email")}).parse(req.body);
+    await storeEvent(provider,payload.id,"incoming",{...payload,provider});
+    await db.query("INSERT INTO cursors(key,value) VALUES($1,$2) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value",[`email-inbound:${provider}`,JSON.stringify({mailboxHash:hash(payload.to.toLowerCase()),credentialHash:hash(secret),at:new Date().toISOString()})]);
+    await markWebhook(db,provider);
+    return {ok:true};
   });
   app.post("/api/webhooks/telegram", async (req, reply) => {
     const e = c.integrations;

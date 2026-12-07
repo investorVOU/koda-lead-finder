@@ -3,6 +3,7 @@ import { Resend } from "resend";
 import type { Config, Settings } from "./config.js";
 import { apiJson } from "./network.js";
 import { DeferredJob } from "./ai.js";
+import { senderIdentity, checkProviderSender } from "./email-identity.js";
 
 export type Envelope = {
   id: string;
@@ -75,8 +76,10 @@ export async function sendEmail(c: Config, s: Settings, m: Envelope): Promise<Re
     throw new Error("Real outbound disabled");
   if (!providerStatus(c, s)[s.emailProvider])
     throw new Error("Selected email provider is not configured");
-  const from = header(e.EMAIL_FROM!);
-  const replyTo = header(e.EMAIL_REPLY_TO!);
+  let identity: ReturnType<typeof senderIdentity>;
+  try { identity = senderIdentity(c, s.emailProvider); } catch { throw new SubmissionError(false); }
+  const from = header(identity.from);
+  const replyTo = header(identity.replyTo);
   const rfcId = `<${m.id}@${from.match(/@([^>\s]+)/)?.[1] ?? "client-agent.invalid"}>`;
   const headers: Record<string, string> = {
     "Message-ID": rfcId,
@@ -102,7 +105,8 @@ export async function sendEmail(c: Config, s: Settings, m: Envelope): Promise<Re
     }
   }
   if (s.emailProvider === "gmail") {
-    const access = await gmailToken(c);
+    let access: string;
+    try { access = await gmailToken(c); await checkProviderSender(c, "gmail", access); } catch { throw new SubmissionError(false); }
     const raw = [
       `From: ${from}`,
       `To: ${header(m.to)}`,
@@ -133,6 +137,7 @@ export async function sendEmail(c: Config, s: Settings, m: Envelope): Promise<Re
     }
   }
   if (s.emailProvider === "brevo") {
+    try { await checkProviderSender(c,"brevo"); } catch { throw new SubmissionError(false); }
     const match = from.match(/^(.*?)\s*<([^>]+)>$/);
     const sender = { name: match?.[1] || "Developer", email: match?.[2] || from };
     try {

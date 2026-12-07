@@ -4,6 +4,7 @@ export type IntegrationField = {
   secret?: boolean;
   required?: boolean;
   default?: string;
+  options?: string[];
 };
 export type IntegrationDefinition = {
   id: string;
@@ -22,11 +23,13 @@ const field = (
   required = false,
   value?: string,
 ): IntegrationField => ({ key, label, secret, required, default: value });
-const sender = [
-  field("EMAIL_FROM", "From (verified sender)", false, true),
-  field("EMAIL_REPLY_TO", "Monitored Reply-To", false, true),
+const sender = (provider: string) => [
+  field(`${provider}_FROM`, "From (this provider's authorized sender)", false, true),
+  field(`${provider}_REPLY_TO`, "Reply-To (this provider's monitored mailbox)", false, true),
+  { ...field(`${provider}_SENDER_VERIFIED`, "I verified this provider authorizes this From address"), options: ["true", "false"] },
+  { ...field(`${provider}_REPLY_MONITOR`, "Reply monitoring (manual means I monitor this mailbox myself)"), options: ["manual", "gmail", ...(provider === "RESEND" ? ["resend"] : []), ...(["SMTP", "BREVO"].includes(provider) ? ["gateway"] : [])] },
 ];
-const gateway = field("INBOUND_WEBHOOK_SECRET", "External gateway signing secret", true);
+const gateway = (provider: string) => field(`${provider}_INBOUND_WEBHOOK_SECRET`, "External gateway signing secret", true);
 export const integrationRegistry: IntegrationDefinition[] = [
   {
     id: "groq",
@@ -55,7 +58,7 @@ export const integrationRegistry: IntegrationDefinition[] = [
     fields: [
       field("RESEND_API_KEY", "API key", true, true),
       field("RESEND_WEBHOOK_SECRET", "Webhook signing secret", true),
-      ...sender,
+      ...sender("RESEND"),
     ],
     webhook: "resend",
     inbound:
@@ -81,8 +84,8 @@ export const integrationRegistry: IntegrationDefinition[] = [
       field("GMAIL_CLIENT_ID", "OAuth client ID", true, true),
       field("GMAIL_CLIENT_SECRET", "OAuth client secret", true, true),
       field("GMAIL_REFRESH_TOKEN", "Refresh token (or use Connect Gmail)", true),
-      ...sender,
-      gateway,
+      ...sender("GMAIL"),
+      gateway("GMAIL"),
     ],
     inbound:
       "Native polling when OAuth grants gmail.readonly and gmail.send. Last successful poll is shown separately.",
@@ -109,8 +112,8 @@ export const integrationRegistry: IntegrationDefinition[] = [
       field("SMTP_SECURE", "Implicit TLS (true/false)", false, true, "true"),
       field("SMTP_USER", "Username", true, true),
       field("SMTP_PASSWORD", "Password / app password", true, true),
-      ...sender,
-      gateway,
+      ...sender("SMTP"),
+      gateway("SMTP"),
     ],
     webhook: "smtp",
     inbound:
@@ -128,7 +131,7 @@ export const integrationRegistry: IntegrationDefinition[] = [
   {
     id: "brevo",
     name: "Brevo",
-    fields: [field("BREVO_API_KEY", "API key", true, true), ...sender, gateway],
+    fields: [field("BREVO_API_KEY", "API key", true, true), ...sender("BREVO"), gateway("BREVO")],
     webhook: "provider",
     inbound:
       "Requires an external adapter for signed normalized delivery events and incoming messages. Native inbound is not configured by this agent.",

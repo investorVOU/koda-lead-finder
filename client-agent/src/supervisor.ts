@@ -16,6 +16,7 @@ import { verifyPlaceLocation } from "./locations.js";
 import { discoverContacts, directoryDiscovery } from "./contact-pipeline.js";
 import { monitorWorkers } from "./worker-health.js";
 import { telegramCommand, syncTelegramCommands, telegramSyncKey } from "./telegram-agent.js";
+import { senderApproval, replyMonitoring } from "./email-identity.js";
 
 export function handlers(db: Database, c: Config): Record<string, (payload: any) => Promise<void>> {
   return {
@@ -222,7 +223,7 @@ export async function activationCheck(db: Database, c: Config) {
     errors.push("Live outbound is disabled; use the explicit live operation control");
   if (!Object.values(s.countryPolicies).some((x) => x.enabled && x.reviewNote.length >= 10))
     errors.push("Review and enable at least one country policy");
-  if (!s.senderVerified || !s.monitoredMailbox)
+  if (!senderApproval(c, s) || !(await replyMonitoring(db, c, s)).ready)
     errors.push("Confirm sending-domain authentication and a monitored reply mailbox");
   return errors;
 }

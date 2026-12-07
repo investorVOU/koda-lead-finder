@@ -3,11 +3,12 @@ import nodemailer from "nodemailer";
 import type { Config } from "./config.js";
 import { settings, activity, type Database, type Db } from "./db.js";
 import { definition, integrationRegistry } from "./integration-registry.js";
-import { seal, unseal } from "./security.js";
+import { seal, unseal, hash } from "./security.js";
 import { runtimeConfig } from "./runtime-config.js";
 import { apiJson, publicFetch, validateUrl } from "./network.js";
 import { gmailToken } from "./providers.js";
 import { searchBusinesses, searchHealth } from "./search.js";
+import { emailField, legacyEmailOwner, isEmailProvider, mailbox, checkProviderSender, SenderIdentityError, replyMonitoring } from "./email-identity.js";
 
 export async function saveIntegration(db: Db, base: Config, id: string, input: unknown) {
   const def = definition(id);
@@ -19,6 +20,14 @@ export async function saveIntegration(db: Db, base: Config, id: string, input: u
     })
     .strict()
     .parse(input);
+  if (isEmailProvider(id)) {
+    for (const [oldKey, suffix] of [["EMAIL_FROM", "FROM"], ["EMAIL_REPLY_TO", "REPLY_TO"], ["INBOUND_WEBHOOK_SECRET", "INBOUND_WEBHOOK_SECRET"]]) {
+      if (Object.hasOwn(body.values, oldKey)) {
+        if (!Object.hasOwn(body.values,`${id.toUpperCase()}_${suffix}`)) body.values[`${id.toUpperCase()}_${suffix}`] = body.values[oldKey];
+        delete body.values[oldKey];
+      }
+    }
+  }
   if (Object.keys(body.values).some((key) => !def.fields.some((f) => f.key === key)))
     throw Object.assign(new Error("Unsupported configuration field"), { statusCode: 400 });
   const existing = (await db.query("SELECT * FROM integration_configs WHERE id=$1", [id])).rows[0];
@@ -36,6 +45,18 @@ export async function saveIntegration(db: Db, base: Config, id: string, input: u
     ...Object.fromEntries(def.fields.filter((f) => f.default).map((f) => [f.key, f.default])),
     ...values,
   };
+  if (isEmailProvider(id)) {
+    const owner = await legacyEmailOwner(db, (await settings(db)).emailProvider);
+    for (const suffix of ["FROM", "REPLY_TO", "INBOUND_WEBHOOK_SECRET"])
+      candidate[`${id.toUpperCase()}_${suffix}`] = emailField(values, base.integrations, id, suffix, owner).value;
+    for (const suffix of ["FROM", "REPLY_TO"]) {
+      const value = candidate[`${id.toUpperCase()}_${suffix}`];
+      if (value) { try { mailbox(value, suffix === "FROM"); } catch { throw Object.assign(new SenderIdentityError("Use a single valid From mailbox and a bare Reply-To email; multiple addresses and header injection are rejected."),{statusCode:400}); } }
+    }
+    if (candidate[`${id.toUpperCase()}_SENDER_VERIFIED`] && !["true", "false"].includes(candidate[`${id.toUpperCase()}_SENDER_VERIFIED`])) throw new Error("Sender verification must be true or false");
+    const monitor = candidate[`${id.toUpperCase()}_REPLY_MONITOR`];
+    if (monitor && !["manual", "gmail", ...(id === "resend" ? ["resend"] : []), ...(["smtp", "brevo"].includes(id) ? ["gateway"] : [])].includes(monitor)) throw new Error("Invalid reply monitoring mode");
+  }
   if (body.enabled && def.fields.some((f) => f.required && !candidate[f.key]))
     throw Object.assign(new Error("Complete the required fields before enabling"), {
       statusCode: 400,
@@ -103,13 +124,16 @@ export async function saveIntegration(db: Db, base: Config, id: string, input: u
 export async function integrationList(db: Db, base: Config) {
   const rows = (await db.query("SELECT * FROM integration_configs")).rows;
   const s = await settings(db);
+  const owner = await legacyEmailOwner(db, s.emailProvider);
+  const resolved = await runtimeConfig(db, base);
   const lastPoll =
     (await db.query("SELECT value FROM cursors WHERE key='gmail-last-success'")).rows[0]?.value ??
     null;
-  return integrationRegistry.map((def) => {
+  return Promise.all(integrationRegistry.map(async (def) => {
     const row = rows.find((r) => r.id === def.id);
     const values = row ? JSON.parse(unseal(row.encrypted_values, base.ENCRYPTION_KEY)) : {};
-    const configured = (key: string) =>
+    const identityField = (key: string) => isEmailProvider(def.id) && /_(FROM|REPLY_TO|INBOUND_WEBHOOK_SECRET)$/.test(key) ? emailField(values, base.integrations, def.id, key.slice(def.id.length+1), owner) : null;
+    const configured = (key: string) => identityField(key) ? !!identityField(key)!.value :
       Object.hasOwn(values, key)
         ? !!values[key]
         : !!(base.integrations[key] ?? def.fields.find((f) => f.key === key)?.default);
@@ -131,8 +155,9 @@ export async function integrationList(db: Db, base: Config) {
       inboundLastSuccess: def.id === "gmail" ? lastPoll : (row?.webhook_verified_at ?? null),
       fields: def.fields.map((f) => ({
         ...f,
+        ...(!f.secret ? {value:identityField(f.key)?.value ?? (Object.hasOwn(values,f.key) ? values[f.key] ?? "" : base.integrations[f.key] ?? f.default ?? "")} : {}),
         configured: configured(f.key),
-        source: Object.hasOwn(values, f.key)
+        source: identityField(f.key)?.source ?? (Object.hasOwn(values, f.key)
           ? values[f.key] === null
             ? "cleared"
             : "database"
@@ -140,19 +165,20 @@ export async function integrationList(db: Db, base: Config) {
             ? "environment"
             : f.default
               ? "default"
-              : "missing",
+              : "missing"),
       })),
       activeEmail: s.emailProvider === def.id,
+      replyMonitoring: isEmailProvider(def.id) ? await replyMonitoring(db, resolved, s, def.id) : undefined,
       pricingChecked: ["resend", "groq", "telegram"].includes(def.id) ? "2026-12-05" : null,
     };
-  });
+  }));
 }
 export async function markWebhook(db: Db, id: string) {
   await db.query("UPDATE integration_configs SET webhook_verified_at=now() WHERE id=$1", [id]);
 }
 export async function testIntegration(db: Database, base: Config, id: string) {
   definition(id);
-  const c = await runtimeConfig(db, base);
+  const c = await runtimeConfig(db, base, isEmailProvider(id) ? id : undefined);
   const e = c.integrations;
   const current = (await integrationList(db, base)).find((x) => x.id === id)!;
   if (!current.enabled)
@@ -171,18 +197,14 @@ export async function testIntegration(db: Database, base: Config, id: string) {
       )
         throw new Error("Model unavailable");
       detail = "API key and both configured models verified. No inference tokens consumed.";
-    } else if (id === "resend")
-      await apiJson("https://api.resend.com/domains", {
-        headers: { Authorization: `Bearer ${e.RESEND_API_KEY}` },
-      });
+    } else if (id === "resend") detail = (await checkProviderSender(c, id)).detail;
     else if (id === "gmail") {
-      const r = await apiJson("https://gmail.googleapis.com/gmail/v1/users/me/profile", {
-        headers: { Authorization: `Bearer ${await gmailToken(c)}` },
-      });
-      if (!r.emailAddress) throw new Error("Missing mailbox");
+      const result = await checkProviderSender(c, "gmail", await gmailToken(c));
+      await db.query("INSERT INTO cursors(key,value) VALUES('gmail-mailbox',$1) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value", [JSON.stringify({mailboxHash:result.mailboxHash,at:new Date().toISOString()})]);
+      const r = { emailAddress: c.integrations.GMAIL_REPLY_TO! };
       await db.query(
-        "INSERT INTO operator_destinations(kind,encrypted_address) VALUES('email',$1) ON CONFLICT(kind) DO UPDATE SET encrypted_address=EXCLUDED.encrypted_address,verified_at=now()",
-        [seal(r.emailAddress.toLowerCase(), c.ENCRYPTION_KEY)],
+        "INSERT INTO operator_destinations(kind,encrypted_address) SELECT 'email',$1 WHERE $2=($3::text) ON CONFLICT(kind) DO NOTHING",
+        [seal(r.emailAddress.toLowerCase(), c.ENCRYPTION_KEY), result.mailboxHash, hash(r.emailAddress.toLowerCase())],
       );
       detail = "OAuth mailbox access verified. Incoming polling is reported separately.";
     } else if (id === "smtp") {
@@ -204,10 +226,7 @@ export async function testIntegration(db: Database, base: Config, id: string) {
         transport.close();
       }
       detail = "SMTP authentication verified. Incoming replies require an external gateway.";
-    } else if (id === "brevo")
-      await apiJson("https://api.brevo.com/v3/account", {
-        headers: { "api-key": e.BREVO_API_KEY! },
-      });
+    } else if (id === "brevo") detail = (await checkProviderSender(c,id)).detail;
     else if (id === "telegram") {
       const r = await telegramApi(c, "getMe");
       const hook = await telegramApi(c, "getWebhookInfo");
@@ -264,8 +283,8 @@ export async function testIntegration(db: Database, base: Config, id: string) {
       [id, seal("{}", base.ENCRYPTION_KEY)],
     );
     return { ok: true, detail };
-  } catch {
-    const error = setupError ??
+  } catch (failure) {
+    const error = setupError ?? (failure instanceof SenderIdentityError ? failure.message : undefined) ??
       "Connection check failed. Check credentials, permissions, quota and network access. No provider payload or secret was retained.";
     await db.query(
       "UPDATE integration_configs SET status='error',recent_errors=(jsonb_build_array(jsonb_build_object('at',now(),'message',$2::text)) || recent_errors) - 5 WHERE id=$1",
