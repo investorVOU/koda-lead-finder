@@ -110,6 +110,7 @@ export async function migrate(db: Database) {
     "utf8",
   );
   const workers = await readFile("supabase/migrations/20261206145019_worker_lifecycle.sql", "utf8");
+  const communication = await readFile("supabase/migrations/20261207081536_communication_workspace.sql", "utf8");
   await db.transaction(async (tx) => {
     await tx.query("SELECT pg_advisory_xact_lock(9012026)");
     await tx.query(sql);
@@ -117,6 +118,7 @@ export async function migrate(db: Database) {
     await tx.query(operations);
     await tx.query(contacts);
     await tx.query(workers);
+    await tx.query(communication);
     await tx.query("INSERT INTO settings(id,value) VALUES(true,$1) ON CONFLICT DO NOTHING", [
       JSON.stringify(defaults),
     ]);

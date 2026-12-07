@@ -8,7 +8,10 @@ import { randomUUID } from "node:crypto";
 import { Resend } from "resend";
 import { z } from "zod";
 import type { Config } from "./config.js";
-import { profileSchema, settingsSchema, stages } from "./config.js";
+import { stages } from "./config.js";
+import { saveConfiguration } from "./persistence.js";
+import { communicationApi } from "./communication.js";
+import { evidenceApi, visibleSignal } from "./evidence.js";
 import { activity, profile, settings, type Database } from "./db.js";
 import {
   csvCell,
@@ -221,6 +224,8 @@ export async function buildApp(
   app.get("/api/diagnostics", () => workerDiagnostics(db, c));
   integrationApi(app, db, base);
   manualWhatsAppApi(app, db, c);
+  communicationApi(app, db, base);
+  evidenceApi(app, db, c);
   businessCommunicationApi(app, db, c);
   app.post("/api/logout", async (req, reply) => {
     await db.query("DELETE FROM sessions WHERE digest=$1", [(req as any).session.digest]);
@@ -235,31 +240,10 @@ export async function buildApp(
     stages,
   }));
   app.put("/api/profile", async (req) => {
-    const value = profileSchema.parse(req.body);
-    await db.query("UPDATE profile SET value=$1,updated_at=now() WHERE id=true", [
-      JSON.stringify(value),
-    ]);
-    await activity(db, "security", "Developer knowledge base updated");
-    return value;
+    return saveConfiguration(db, "profile", req.body);
   });
-  app.put("/api/settings", async (req, reply) => {
-    const value = settingsSchema.parse(req.body);
-    const previous = await settings(db);
-    if (JSON.stringify(value.operation) !== JSON.stringify(previous.operation))
-      return reply
-        .code(409)
-        .send({
-          error: "Operating state changed. Reload and use the dedicated operation controls.",
-        });
-    if (value.activated && !previous.activated)
-      return reply.code(400).send({ error: "Use explicit activation control to enable outbound" });
-    if (value.followupDays.some((x, i) => i > 0 && x <= value.followupDays[i - 1]))
-      return reply.code(400).send({ error: "Follow-up days must be increasing" });
-    await db.query("UPDATE settings SET value=$1,updated_at=now() WHERE id=true", [
-      JSON.stringify(value),
-    ]);
-    await activity(db, "supervisor", "Settings updated by owner");
-    return value;
+  app.put("/api/settings", async (req) => {
+    return saveConfiguration(db, "settings", req.body);
   });
   app.post("/api/activate", async (req, reply) => {
     z.object({ confirmation: z.literal("ACTIVATE ELIGIBLE OUTBOUND") }).parse(req.body);
@@ -359,6 +343,7 @@ export async function buildApp(
         maxValue: z.coerce.number().min(0).default(1e12),
         minScore: z.coerce.number().min(0).max(100).default(0),
         offset: z.coerce.number().int().min(0).default(0),
+        evidence:z.enum(["","active","pending","invitation_to_respond","inbound_inquiry","buying_intent"]).default(""),
       })
       .parse(req.query);
     return (
@@ -366,7 +351,9 @@ export async function buildApp(
         `SELECT b.*, (SELECT count(*)::int FROM contacts WHERE business_id=b.id) contact_count,
         COALESCE((SELECT jsonb_agg(jsonb_build_object('id',ct.id,'channel',ct.channel,'address',ct.address,'sourceUrl',ct.source_url)) FROM contacts ct WHERE ct.business_id=b.id),'[]'::jsonb) AS contacts,
         (SELECT row_to_json(cs) FROM contact_scrapes cs WHERE cs.business_id=b.id) AS scraping FROM businesses b
-      WHERE (name ILIKE $1 OR industry ILIKE $1) AND ($2='' OR stage=$2) AND ($3='' OR country=$3) AND score>=$4 AND ($6='' OR estimate_currency=$6) AND ($7='' OR pricing_profile_id=$7) AND ($8='' OR recommended_service_id=$8) AND ($9::numeric=0 OR estimated_min>=$9) AND ($10::numeric=1000000000000 OR estimated_max<=$10) ORDER BY score DESC,discovered_at DESC LIMIT 100 OFFSET $5`,
+      WHERE (name ILIKE $1 OR industry ILIKE $1) AND ($2='' OR stage=$2) AND ($3='' OR country=$3) AND score>=$4 AND ($6='' OR estimate_currency=$6) AND ($7='' OR pricing_profile_id=$7) AND ($8='' OR recommended_service_id=$8) AND ($9::numeric=0 OR estimated_min>=$9) AND ($10::numeric=1000000000000 OR estimated_max<=$10)
+      AND ($11='' OR EXISTS(SELECT 1 FROM signals sig WHERE sig.business_id=b.id AND sig.review_status<>'rejected' AND CASE WHEN $11='active' THEN sig.published_at BETWEEN now()-interval '90 days' AND now() AND sig.kind='service_request' WHEN $11='pending' THEN sig.review_status='pending' ELSE sig.evidence_type=$11 END))
+      ORDER BY EXISTS(SELECT 1 FROM signals sig WHERE sig.business_id=b.id AND sig.kind='service_request' AND sig.review_status<>'rejected' AND sig.published_at BETWEEN now()-interval '90 days' AND now()) DESC, score DESC,discovered_at DESC LIMIT 100 OFFSET $5`,
         [
           `%${q.search}%`,
           q.stage,
@@ -378,6 +365,7 @@ export async function buildApp(
           q.service,
           q.minValue,
           q.maxValue,
+          q.evidence,
         ],
       )
     ).rows;
@@ -412,6 +400,7 @@ export async function buildApp(
     const id = uuid.parse((req.params as any).id);
     const lead = await getLead(db, id);
     if (!lead) return reply.code(404).send({ error: "Lead not found" });
+    lead.signals = lead.signals.map((signal: any) => visibleSignal(signal,c));
     const messages = (
       await db.query("SELECT * FROM messages WHERE business_id=$1 ORDER BY created_at", [id])
     ).rows.map((m) => ({ ...m, body: unseal(m.body, c.ENCRYPTION_KEY) }));

@@ -18,6 +18,9 @@ import type { Finding } from "./research.js";
 import { pricingProfiles, publicPricingContext, estimateOpportunity } from "./pricing.js";
 import { leadStrategy, strategyQualified } from "./strategies.js";
 import { DeferredJob } from "./ai.js";
+import { runtimeConfig } from "./runtime-config.js";
+import { emailProviders } from "./email-identity.js";
+import { additionalRecipientDecision } from "./communication.js";
 
 export function initialText(lead: any, p: Profile, finding: Finding, service: string, s: Settings) {
   const greeting = s.tone === "formal" ? `Hello ${lead.name} team,` : `Hi ${lead.name} team,`;
@@ -168,6 +171,8 @@ export async function deliver(
   messageId: string,
   senders: Senders = { email: sendEmail, whatsapp: sendWhatsApp },
 ) {
+  const pinned = (await db.query("SELECT provider,mode FROM messages WHERE id=$1",[messageId])).rows[0];
+  if(pinned?.mode && emailProviders.includes(pinned.provider)) c = await runtimeConfig(db,c,pinned.provider);
   let envelope: Envelope | undefined;
   let channel: string | undefined;
   let provider: string | undefined;
@@ -177,7 +182,10 @@ export async function deliver(
     const m = (await tx.query("SELECT * FROM messages WHERE id=$1 FOR UPDATE", [messageId]))
       .rows[0];
     if (!m || !["queued", "draft"].includes(m.status)) return;
+    if (m.mode === "manual" || m.external_opened_at || (m.mode && m.status === "draft")) return;
+    if (m.scheduled_at && new Date(m.scheduled_at)>new Date()) return;
     const s = await settings(tx);
+    if (m.mode && emailProviders.includes(m.provider)) s.emailProvider=m.provider;
     const p = await profile(tx);
     const lead = (
       await tx.query("SELECT * FROM businesses WHERE id=$1 FOR UPDATE", [m.business_id])
@@ -185,6 +193,13 @@ export async function deliver(
     const contact = (await tx.query("SELECT * FROM contacts WHERE id=$1", [m.contact_id])).rows[0];
     const body = unseal(m.body, c.ENCRYPTION_KEY);
     const decision = await eligible(tx, c, s, p, lead, contact, m, body);
+    if (decision.allowed) {
+      const copies = await additionalRecipientDecision(tx,c,s,p,m,body);
+      if (!copies.allowed) { decision.allowed=false; decision.reason=copies.reason; }
+      if ((await tx.query("SELECT 1 FROM messages WHERE business_id=$1 AND id<>$2 AND external_opened_at IS NOT NULL",[m.business_id,m.id])).rows.length) {
+        decision.allowed=false; decision.reason="External compose outcome requires reconciliation";
+      }
+    }
     if (m.pricing_snapshot) {
       const current = estimateOpportunity(
         lead,
@@ -260,6 +275,8 @@ export async function deliver(
       template: m.template,
       media: m.media,
       unsubscribeUrl,
+      cc: m.cc ?? [], bcc: m.bcc ?? [],
+      attachments: m.encrypted_attachments ? JSON.parse(unseal(m.encrypted_attachments,c.ENCRYPTION_KEY)) : [],
     };
     await tx.query(
       "UPDATE messages SET status='sending',provider=$2,blocked_reason=NULL WHERE id=$1",
@@ -306,7 +323,7 @@ export async function deliver(
   await db.transaction(async (tx) => {
     const m = (
       await tx.query(
-        "UPDATE messages SET status='sent',provider_id=$2,rfc_message_id=$3,thread_id=$4,sent_at=now() WHERE id=$1 RETURNING *",
+      "UPDATE messages SET status='sent',delivery_status=COALESCE(delivery_status,'accepted'),provider_id=$2,rfc_message_id=$3,thread_id=$4,sent_at=now() WHERE id=$1 RETURNING *",
         [messageId, receipt.id, receipt.rfcMessageId, receipt.threadId],
       )
     ).rows[0];
@@ -394,6 +411,7 @@ export async function dueFollowups(db: Database, c: Config, s: Settings) {
         id,
         "prepared",
       ]);
+      await tx.query("UPDATE messages SET mode=$2,provider=$3 WHERE id=$1",[id,initial.mode,initial.provider]);
       if (s.mode === "autonomous") await enqueue(tx, "send", { messageId: id }, `send:${id}`);
     });
   }
@@ -456,6 +474,7 @@ export async function approve(db: Database, c: Config, id: string) {
       )
     ).rows[0];
     if (!m) throw new Error("Message is not approvable");
+    if (m.mode === "manual" || m.external_opened_at) throw new Error("Manual composition requires an external outcome; it cannot use API approval");
     await tx.query(
       "UPDATE messages SET status='queued',approved_at=now(),approved_hash=$2,blocked_reason=NULL WHERE id=$1",
       [id, hash(unseal(m.body, c.ENCRYPTION_KEY))],

@@ -2,6 +2,7 @@ import type { Config } from "./config.js";
 import { activity, profile, settings, type Database } from "./db.js";
 import { enqueue } from "./queue.js";
 import { discover } from "./discovery.js";
+import { discoverEvidence } from "./evidence.js";
 import { research } from "./research.js";
 import { qualify, analyzeOpportunity } from "./intelligence.js";
 import { compose, deliver, deleteLead, dueFollowups, providerHealth } from "./outreach.js";
@@ -21,6 +22,7 @@ import { senderApproval, replyMonitoring } from "./email-identity.js";
 export function handlers(db: Database, c: Config): Record<string, (payload: any) => Promise<void>> {
   return {
     discover: async () => discover(db, c, await settings(db)),
+    evidence: async (p: any) => discoverEvidence(db,c,p.businessId,p.sourceUrl),
     finder: async (p: any) => finderDiscovery(db, c, await settings(db), p.keyword, p.target),
     "find-email": async (p: any) => discoverContacts(db, c, await settings(db), p.businessId),
     "directory-discovery": async (p: any) => directoryDiscovery(db, c, await settings(db), p),

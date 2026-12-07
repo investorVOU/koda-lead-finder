@@ -147,6 +147,7 @@ export async function ingest(db: Database, raw: unknown) {
       await activity(tx, "discovery", "Business discovered", id, { source: lead.source });
       await enqueue(tx, "find-email", { businessId: id }, `find-email:${id}`);
       await enqueue(tx, "research", { businessId: id }, `research:${id}`);
+      await enqueue(tx, "evidence", { businessId: id,sourceUrl:lead.sourceUrl }, `source-evidence:${id}`);
       await tx.query("INSERT INTO contact_scrapes(business_id,state) VALUES($1,'pending') ON CONFLICT DO NOTHING", [id]);
     }
     return { id, created, conflict: false };

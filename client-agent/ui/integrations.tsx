@@ -681,7 +681,7 @@ export function Integrations({ state, act }: { state: any; act: any }) {
         <button
           onClick={() =>
             act(
-              () => api("/settings", "PUT", { ...state.settings, notifications }),
+              () => api("/settings", "PUT", { notifications }),
               "Notification preferences saved",
             )
           }

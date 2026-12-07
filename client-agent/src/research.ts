@@ -7,6 +7,7 @@ import { enqueue } from "./queue.js";
 import { publicPhones } from "./phones.js";
 import { isBusinessSocial } from "./contact-links.js";
 import { DeferredJob } from "./ai.js";
+import { discoverSignals, storeSignals } from "./evidence.js";
 
 export type Finding = {
   id: string;
@@ -233,6 +234,7 @@ export async function research(db: Database, config: Config, s: Settings, busine
           $("time[datetime]").first().attr("datetime");
         const publishedAt =
           date && !Number.isNaN(Date.parse(date)) ? new Date(date).toISOString() : null;
+        await storeSignals(db,businessId,discoverSignals(analysis.text,response.url,publishedAt));
         for (const sig of intentSignals(analysis.text, response.url, publishedAt))
           await db.query(
             "INSERT INTO signals(business_id,kind,evidence,source_url,published_at,verified) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING",

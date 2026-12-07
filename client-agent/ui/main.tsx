@@ -7,6 +7,9 @@ import { Integrations, OperationControls } from "./integrations";
 import { Contacts, BusinessContacts, ManualWhatsApp } from "./contacts";
 import { Diagnostics } from "./diagnostics";
 import {BusinessCommunication} from "./business-communication";
+import { CommunicationWorkspace } from "./workspace";
+import { useConfiguration, useFormDraft, SaveIndicator, flushPendingForms } from "./persistence";
+import { EvidenceReview } from "./evidence";
 
 const pages = [
   "Overview",
@@ -14,6 +17,9 @@ const pages = [
   "Contacts",
   "Leads",
   "Opportunities",
+  "Outreach Center",
+  "Mail",
+  "WhatsApp",
   "Unified Inbox",
   "Sales Pipeline",
   "Agent Activity",
@@ -221,7 +227,7 @@ function App() {
   const [state, setState] = useState<any>(null);
   const [metrics, setMetrics] = useState<any>(null);
   const [leads, setLeads] = useState<any[]>([]);
-  const [selected, setSelected] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string | null>(()=>new URLSearchParams(location.search).get("lead"));
   const [selectedTab,setSelectedTab]=useState("Research");
   const [detail, setDetail] = useState<any>(null);
   const [error, setError] = useState("");
@@ -231,6 +237,7 @@ function App() {
   const [stage, setStage] = useState("");
   const [minScore, setMinScore] = useState(0);
   const [countryFilter, setCountryFilter] = useState("");
+  const [evidenceFilter,setEvidenceFilter] = useState("");
   const [currencyFilter, setCurrencyFilter] = useState("");
   const [profileFilter, setProfileFilter] = useState("");
   const [serviceFilter, setServiceFilter] = useState("");
@@ -242,7 +249,7 @@ function App() {
         api("/state"),
         api("/analytics"),
         api(
-          `/leads?search=${encodeURIComponent(search)}&stage=${encodeURIComponent(stage)}&minScore=${minScore}&country=${encodeURIComponent(countryFilter)}&currency=${currencyFilter}&pricingProfile=${profileFilter}&service=${serviceFilter}&minValue=${minValue || 0}&maxValue=${maxValue || 1e12}`,
+          `/leads?search=${encodeURIComponent(search)}&stage=${encodeURIComponent(stage)}&minScore=${minScore}&country=${encodeURIComponent(countryFilter)}&currency=${currencyFilter}&pricingProfile=${profileFilter}&service=${serviceFilter}&minValue=${minValue || 0}&maxValue=${maxValue || 1e12}&evidence=${evidenceFilter}`,
         ),
       ]);
       setState(s);
@@ -256,6 +263,7 @@ function App() {
     stage,
     minScore,
     countryFilter,
+    evidenceFilter,
     currencyFilter,
     profileFilter,
     serviceFilter,
@@ -333,15 +341,13 @@ function App() {
         </div>
         <nav aria-label="Dashboard pages">
           {pages.map((name, i) => (
+            <React.Fragment key={name}>
+            {name === "Outreach Center" && <p className="nav-section">Communication</p>}
             <button
               key={name}
               className={page === name ? "active" : ""}
               aria-current={page === name ? "page" : undefined}
-              onClick={() => {
-                setPage(name);
-                setSelected(null);
-                setNavigationOpen(false);
-              }}
+              onClick={() => void flushPendingForms().then(()=>{setPage(name);setSelected(null);setNavigationOpen(false);}).catch(e=>setError(e.message))}
             >
               <span aria-hidden="true">
                 {["O", "@", "C", "L", ">", "I", "P", "T", "R", "S"][i]}
@@ -352,6 +358,7 @@ function App() {
                   ? "Qualified Leads"
                   : name}
             </button>
+            </React.Fragment>
           ))}
         </nav>
         <div className="sidebar-bottom">
@@ -362,7 +369,7 @@ function App() {
             onClick={() =>
               act(
                 () =>
-                  api("/logout", "POST", {}).then(() => {
+                  flushPendingForms().then(()=>api("/logout", "POST", {})).then(() => {
                     setSigned(false);
                     setCsrf("");
                   }),
@@ -424,9 +431,12 @@ function App() {
           </div>
         )}
         {selected && detail ? (
-          <LeadDetail lead={detail} state={state} act={act} initialTab={selectedTab} close={() => {setSelected(null);setSelectedTab("Research");}} />
+          <LeadDetail key={detail.id} lead={detail} state={state} act={act} initialTab={selectedTab} close={() => {setSelected(null);setSelectedTab("Research");}} />
         ) : (
           <>
+            {page === "Mail" && <CommunicationWorkspace key="mail" channel="email" state={state}/>}
+            {page === "WhatsApp" && <CommunicationWorkspace key="whatsapp" channel="whatsapp" state={state}/>}
+            {page === "Outreach Center" && <OutreachCenter state={state}/>}
             {page === "Overview" && (
               <>
                 <OperationControls act={act} />
@@ -580,6 +590,7 @@ function App() {
                       <option key={s}>{s}</option>
                     ))}
                   </select>
+                  <select aria-label="Evidence Discovery" value={evidenceFilter} onChange={e=>setEvidenceFilter(e.target.value)}><option value="">All evidence</option><option value="active">Active service requests · dated within 90 days</option><option value="pending">Evidence awaiting owner review</option><option value="invitation_to_respond">Invitations to respond</option><option value="inbound_inquiry">Inbound inquiries</option><option value="buying_intent">Buying intent</option></select>
                   <Field label="Minimum score">
                     <input
                       type="number"
@@ -860,8 +871,7 @@ function EmailFinder({
                 act(
                   () =>
                     api("/settings", "PUT", {
-                      ...state.settings,
-                      finder: { ...state.settings.finder, scheduled: e.target.checked },
+                      finder: { scheduled: e.target.checked },
                     }),
                   "Schedule updated",
                 )
@@ -1253,6 +1263,10 @@ function NewLead({ act }: { act: any }) {
     </>
   );
 }
+function OutreachCenter({state}:{state:any}) {
+  const [channel,setChannel]=useState<"email"|"whatsapp">("email");
+  return <><section className="intro"><div><p className="eyebrow">COMMUNICATION</p><h2>Research, review, communicate.</h2><p>Manual Compose opens your mail app or WhatsApp after eligibility checks. Review & Send submits your edited message through your provider. Autonomous delivery continues through the existing worker and follow-up system.</p><p>Agent mode: {state.settings.mode} · {state.settings.paused?"Paused":"Running"}. Consent, suppression, jurisdiction, live-operation and provider rules remain in force.</p></div></section><div className="tabs"><button className={channel==="email"?"active":""} onClick={()=>setChannel("email")}>Email outreach</button><button className={channel==="whatsapp"?"active":""} onClick={()=>setChannel("whatsapp")}>WhatsApp outreach</button></div><CommunicationWorkspace key={channel} channel={channel} state={state}/></>;
+}
 function LeadDetail({
   lead,
   state,
@@ -1270,16 +1284,19 @@ function LeadDetail({
   useEffect(()=>setTab(initialTab),[initialTab,lead.id]);
   const [notes, setNotes] = useState(lead.notes);
   const [timezone, setTimezone] = useState(lead.timezone ?? "");
-  const [reply, setReply] = useState("");
+  const replyDraft=useFormDraft(`reply:${lead.id}`,{body:""});
+  const reply=replyDraft.value.body;
+  const setReply=(body:string)=>replyDraft.set({body});
   const [contact, setContact] = useState(
     lead.contacts.find((c: any) => ["email", "whatsapp"].includes(c.channel))?.id ?? "",
   );
-  const [consent, setConsent] = useState({
+  const evidenceDraft=useFormDraft(`evidence:${lead.id}`,{
     basis: "explicit_opt_in",
     evidence: "",
     evidenceUrl: "",
     expiresAt: "",
   });
+  const {value:consent,set:setConsent}=evidenceDraft;
   const [amount, setAmount] = useState("");
   const [currency, setCurrency] = useState("USD");
   const [reference, setReference] = useState("");
@@ -1338,7 +1355,7 @@ function LeadDetail({
       </div>
       {tab === "Pricing & scope" && <ProspectPricing lead={lead} state={state} act={act} />}
       {tab === "WhatsApp manual" && <ManualWhatsApp lead={lead} />}
-      {tab === "Email" && <BusinessCommunication lead={lead}/>}
+      {tab === "Email" && <CommunicationWorkspace channel="email" state={state} initialLead={lead}/>}
       {tab === "Communication progress" && <BusinessCommunication lead={lead} progress/>}
       {tab === "Research" && (
         <>
@@ -1407,6 +1424,8 @@ function LeadDetail({
         </>
       )}
       {tab === "Contacts & eligibility" && (
+        <>
+        <EvidenceReview lead={lead} act={act} onUse={signal=>setConsent({...consent,basis:"reviewed_business_contact",evidence:signal.evidence,evidenceUrl:signal.source_url})}/>
         <section className="panel">
           <h3>Public contacts & evidence</h3>
           {lead.contacts.map((c: any) => (
@@ -1424,7 +1443,7 @@ function LeadDetail({
                 .filter((x: any) => x.contact_id === c.id)
                 .map((x: any) => (
                   <p key={x.id}>
-                    {x.basis} · {x.evidence} · {stamp(x.recorded_at)}
+                    {x.basis} · {x.evidence} · {stamp(x.recorded_at)} <a href={x.evidence_url} target="_blank" rel="noreferrer">Evidence source</a>
                   </p>
                 ))}
             </div>
@@ -1449,6 +1468,9 @@ function LeadDetail({
             <button onClick={() => update({ timezone })}>Save timezone</button>
           </Field>
           <h3>Record genuine communication eligibility</h3>
+          <SaveIndicator form={evidenceDraft}/>
+          {!evidenceDraft.loaded&&<p role="status">{evidenceDraft.error||"Loading saved evidence form…"}</p>}
+          <fieldset disabled={!evidenceDraft.loaded} hidden={!evidenceDraft.loaded}>
           <p className="muted">
             Use evidence you actually hold. Resend and Brevo require opt-in; finding an address or a
             valid MX record is insufficient.
@@ -1480,7 +1502,7 @@ function LeadDetail({
           </Field>
           <button
             className="primary"
-            disabled={!contact}
+            disabled={!contact||!evidenceDraft.loaded}
             onClick={() =>
               act(
                 () =>
@@ -1495,7 +1517,9 @@ function LeadDetail({
           >
             Record evidence
           </button>
+          </fieldset>
         </section>
+        </>
       )}
       {tab === "Conversation" && (
         <>
@@ -1542,6 +1566,8 @@ function LeadDetail({
           </section>
           <section className="panel">
             <h3>Write a reply</h3>
+            <SaveIndicator form={replyDraft}/>
+            {!replyDraft.loaded&&<p>Loading saved reply draft…</p>}
             <Field label="Contact">
               <select value={contact} onChange={(e) => setContact(e.target.value)}>
                 {lead.contacts
@@ -1557,6 +1583,7 @@ function LeadDetail({
               aria-label="Reply text"
               rows={7}
               value={reply}
+              disabled={!replyDraft.loaded}
               onChange={(e) => setReply(e.target.value)}
             />
             <p className="muted">
@@ -1565,7 +1592,7 @@ function LeadDetail({
             </p>
             <button
               className="primary"
-              disabled={!contact || !reply.trim()}
+              disabled={!contact || !reply.trim()||!replyDraft.loaded}
               onClick={() =>
                 act(async () => {
                   await api(`/leads/${lead.id}/reply`, "POST", {
@@ -1816,8 +1843,10 @@ function Activity({ act }: { act: any }) {
   );
 }
 function Settings({ state, act }: { state: any; act: any }) {
-  const [s, setS] = useState<any>(state.settings);
-  const [p, setP] = useState<any>(state.profile);
+  const settingsForm = useConfiguration<any>(state.settings,"/settings");
+  const profileForm = useConfiguration<any>(state.profile,"/profile");
+  const {value:s,set:setS} = settingsForm;
+  const {value:p,set:setP} = profileForm;
   const [confirmation, setConfirmation] = useState("");
   const [integrations, setIntegrations] = useState(
     !!new URLSearchParams(location.search).get("gmail_setup"),
@@ -1863,6 +1892,7 @@ function Settings({ state, act }: { state: any; act: any }) {
       <div className="two-col">
         <section className="panel">
           <h3>Developer knowledge base</h3>
+          <SaveIndicator form={profileForm}/>
           <p className="muted">
             Only approved information from this profile is used in conversations.
           </p>
@@ -1903,13 +1933,14 @@ function Settings({ state, act }: { state: any; act: any }) {
           />
           <button
             className="primary"
-            onClick={() => act(() => api("/profile", "PUT", p), "Developer profile saved")}
+            onClick={() => act(profileForm.save, "Developer profile saved")}
           >
             Save profile
           </button>
         </section>
         <section className="panel">
           <h3>Operating mode & limits</h3>
+          <SaveIndicator form={settingsForm}/>
           <Field label="Mode">
             <select value={s.mode} onChange={(e) => setS({ ...s, mode: e.target.value })}>
               <option value="research">Research · discover and qualify</option>
@@ -1971,7 +2002,7 @@ function Settings({ state, act }: { state: any; act: any }) {
           />
           <button
             className="primary"
-            onClick={() => act(() => api("/settings", "PUT", s), "Operating settings saved")}
+            onClick={() => act(settingsForm.save, "Operating settings saved")}
           >
             Save operating settings
           </button>
@@ -2034,7 +2065,7 @@ function Settings({ state, act }: { state: any; act: any }) {
         </p>
         <button
           className="primary"
-          onClick={() => act(() => api("/settings", "PUT", s), "Channel settings saved")}
+          onClick={() => act(settingsForm.save, "Channel settings saved")}
         >
           Save channels
         </button>
@@ -2083,7 +2114,7 @@ function Settings({ state, act }: { state: any; act: any }) {
         />
         <button
           className="primary"
-          onClick={() => act(() => api("/settings", "PUT", s), "Sources saved")}
+          onClick={() => act(settingsForm.save, "Sources saved")}
         >
           Save discovery sources
         </button>
@@ -2151,7 +2182,7 @@ function Settings({ state, act }: { state: any; act: any }) {
         />
         <button
           className="primary"
-          onClick={() => act(() => api("/settings", "PUT", s), "Policies saved")}
+          onClick={() => act(settingsForm.save, "Policies saved")}
         >
           Save policies
         </button>

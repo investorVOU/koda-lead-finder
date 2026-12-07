@@ -5,6 +5,7 @@ import { activity, reserve, usage, type Database } from "./db.js";
 import { apiJson, crawl } from "./network.js";
 import { ingest, leadSchema, type LeadInput } from "./leads.js";
 import { selectedStrategy } from "./strategies.js";
+import { enqueue } from "./queue.js";
 
 export async function discover(db: Database, config: Config, s: Settings) {
   if (s.paused) return;
@@ -99,7 +100,7 @@ export async function discover(db: Database, config: Config, s: Settings) {
     const offset = typeof page === "number" ? page % 10 : 0;
     const q =
       strategy === "intent"
-        ? `${query} ("looking for a developer" OR "website redesign" OR "contract developer" OR "opening new location")`
+        ? `${query} ("looking for a web developer" OR "need a mobile app developer" OR "hiring freelance developers" OR "seeking a website redesign" OR "software development proposals" OR "Web3 developer" OR "AI and automation services" OR "request for quotations")`
         : query;
     const data = await apiJson(
       `https://api.search.brave.com/res/v1/web/search?q=${encodeURIComponent(q)}&count=10&offset=${offset}`,
@@ -191,7 +192,8 @@ export async function discover(db: Database, config: Config, s: Settings) {
     if (!(await reserve(db, "discovery", 1, s.dailyDiscovery))) break;
     if (region && !(await reserve(db, `discovery:strategy:${region.id}`, 1, region.dailyDiscovery)))
       break;
-    await ingest(db, { ...lead, strategyId: region?.id ?? null });
+    const result = await ingest(db, { ...lead, strategyId: region?.id ?? null });
+    if(result.id) await enqueue(db,"evidence",{businessId:result.id,sourceUrl:lead.sourceUrl},`evidence-discovery:${result.id}:${Math.floor(Date.now()/86400000)}`);
   }
   cursor.index++;
   await db.query(

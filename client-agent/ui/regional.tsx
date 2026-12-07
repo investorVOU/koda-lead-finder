@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import { api } from "./api";
+import {useFormDraft,SaveIndicator} from "./persistence";
 const currencies: Record<string, string> = {
   NGN: "₦",
   USD: "$",
@@ -24,7 +25,9 @@ function Field({ title, children }: { title: string; children: React.ReactNode }
   );
 }
 export function RegionalPricing({ state, act }: { state: any; act: any }) {
-  const [profiles, setProfiles] = useState<any[]>(state.pricingProfiles ?? []);
+  const draft=useFormDraft("pricing:profiles",{profiles:state.pricingProfiles??[]});
+  const profiles:any[]=draft.value.profiles;
+  const setProfiles=(next:any)=>draft.set((value:any)=>({profiles:typeof next==="function"?next(value.profiles):next}));
   const [selected, setSelected] = useState((state.pricingProfiles ?? [])[0]?.id ?? "");
   const p = profiles.find((x) => x.id === selected);
   const update = (values: any) =>
@@ -35,12 +38,14 @@ export function RegionalPricing({ state, act }: { state: any; act: any }) {
     const rows = await api("/pricing-profiles");
     setProfiles(rows);
   };
+  if(!draft.loaded)return <section className="panel">{draft.error||"Loading saved pricing and draft values…"}</section>;
   return (
     <>
       <section className="intro">
         <div>
           <p className="eyebrow">DEVELOPER KNOWLEDGE BASE · PRICING</p>
           <h2>Independent prices for each region.</h2>
+          <SaveIndicator form={draft}/><p>Edits autosave as a draft. Save a pricing profile to apply its prices to the agent.</p>
           <p>
             Assign countries, services and payment preferences. Currency totals stay separate; these
             are indicative ranges until you approve a quotation.

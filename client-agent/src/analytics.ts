@@ -66,6 +66,8 @@ export async function analytics(db: Db) {
     )
   ).rows;
   return {
+    communication:(await db.query("SELECT channel,COALESCE(mode,'autonomous') AS mode,status,count(*)::int AS count FROM messages GROUP BY channel,mode,status")).rows,
+    evidenceDiscovery:(await db.query("SELECT evidence_type,review_status,count(*)::int AS count FROM signals GROUP BY evidence_type,review_status")).rows,
     ...leads,
     ...messages,
     ...totals,

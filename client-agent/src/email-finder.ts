@@ -167,7 +167,7 @@ export async function finderDiscovery(db: Database, c: Config, s: Settings, keyw
   const industry = target?.industry ?? industries[Math.floor(cursor.index / countries.length) % industries.length];
   const city = target?.city ?? (cities.length ? cities[cursor.index % cities.length] : "");
   const key =
-    keyword ?? s.finder.keywords[cursor.index % Math.max(1, s.finder.keywords.length)] ?? "";
+    keyword ?? [...s.finder.keywords,"looking for a web developer","need a mobile app developer","hiring freelance developers","seeking a website redesign","requesting software development proposals","looking for a Web3 developer","seeking AI and automation services","open requests for quotations"][cursor.index % (s.finder.keywords.length+8)];
   const service = s.finder.services[cursor.index % Math.max(1, s.finder.services.length)] ?? "";
   // Alternate broad business discovery with buying-intent searches. A business
   // need not publish "looking for a developer" to be discoverable.

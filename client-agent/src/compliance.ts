@@ -118,7 +118,7 @@ export async function eligible(
   if (s.operation.emergencyStop || (s.operation.overrideEnvironment && (!s.operation.outboundEnabled || s.operation.dryRun))) return no("Live outbound is disabled", true);
   if (c.OUTBOUND_ENABLED !== "true" || c.DRY_RUN === "true")
     return no("Environment outbound activation is disabled");
-  if (s.mode === "research" || !s.activated || s.paused)
+  if ((s.mode === "research" && !message.mode) || !s.activated || s.paused)
     return no("Agent is paused or not activated", true);
   if (
     (contact.channel === "email" && s.emailPaused) ||
@@ -193,12 +193,12 @@ export async function eligible(
     if (message.media && !windowOpen)
       return no("Free-form media requires an open WhatsApp conversation window");
   }
-  if (s.mode === "approval" && (!message.approved_at || message.approved_hash !== hash(body)))
+  if ((message.mode === "review" || (!message.mode && s.mode === "approval")) && (!message.approved_at || message.approved_hash !== hash(body)))
     return no("Approval required for this exact message");
   if (message.kind === "initial") {
     const previous = await db.query(
-      "SELECT 1 FROM messages WHERE business_id=$1 AND direction='outbound' AND kind='initial' AND status IN ('sent','sending','uncertain') AND id<>$2",
-      [lead.id, message.id],
+      "SELECT 1 FROM messages WHERE (business_id=$1 OR contact_id=$3 OR cc ? $4 OR bcc ? $4) AND direction='outbound' AND kind='initial' AND (status IN ('sent','sending','uncertain') OR external_opened_at IS NOT NULL) AND id<>$2",
+      [lead.id, message.id,contact.id,contact.address],
     );
     if (previous.rows.length) return no("Business has already received initial outreach");
   }
@@ -219,7 +219,7 @@ export async function suppressBusiness(db: Db, config: Config, businessId: strin
     businessId,
   ]);
   await db.query(
-    "UPDATE followups SET status='cancelled' WHERE business_id=$1 AND status='pending'",
+    "UPDATE followups SET status='cancelled' WHERE business_id=$1 AND status IN ('pending','prepared')",
     [businessId],
   );
   await db.query(

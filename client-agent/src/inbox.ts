@@ -12,6 +12,8 @@ import { gmailToken } from "./providers.js";
 import { mailbox } from "./email-identity.js";
 import { providerHealth } from "./outreach.js";
 import { aiJson } from "./ai.js";
+import { inboundEvidence } from "./evidence.js";
+import { ingest, normalizeContact } from "./leads.js";
 import {
   pricingProfiles,
   publicPricingContext,
@@ -40,6 +42,12 @@ export async function receive(db: Database, c: Config, raw: unknown) {
     input.channel === "email"
       ? input.from.trim().toLowerCase()
       : `+${input.from.replace(/\D/g, "")}`;
+  normalizeContact(input.channel,address);
+  let known=(await db.query("SELECT * FROM contacts WHERE address=$1 AND channel=ANY($2::text[]) ORDER BY channel DESC LIMIT 1",[address,input.channel==="whatsapp"?["whatsapp","phone"]:["email"]])).rows[0];
+  if(known?.channel==="phone" && input.channel==="whatsapp") {
+    known=(await db.query("UPDATE contacts SET channel='whatsapp' WHERE id=$1 RETURNING *",[known.id])).rows[0];
+  }
+  if(!known) await ingest(db,{name:address,country:"Unknown",source:`inbound:${input.provider}`,sourceUrl:`${c.APP_URL}/?page=${input.channel==="email"?"Mail":"WhatsApp"}`,contacts:[{channel:input.channel,address,sourceUrl:c.APP_URL,publicBusiness:false}]});
   return db.transaction(async (tx) => {
     const contact = (
       await tx.query("SELECT * FROM contacts WHERE channel=$1 AND address=$2", [
@@ -71,6 +79,7 @@ export async function receive(db: Database, c: Config, raw: unknown) {
       ],
     );
     if (!inserted.rows.length) return null;
+    await inboundEvidence(tx,c,contact.business_id,id,input.text,input.channel);
     await tx.query(
       "UPDATE businesses SET last_inbound_at=now(),stage=CASE WHEN stage IN ('Suppressed','Won','Lost') THEN stage ELSE 'Responded' END WHERE id=$1",
       [contact.business_id],
@@ -291,6 +300,12 @@ export async function processEvent(db: Database, c: Config, s: Settings, eventId
   const event = (await db.query("SELECT * FROM provider_events WHERE id=$1", [eventId])).rows[0];
   if (!event || event.processed_at) return;
   const payload = JSON.parse(unseal(event.payload, c.ENCRYPTION_KEY));
+  const updateDelivery=async(provider:string,providerId:string,status:string)=>{
+    await db.query(`UPDATE messages SET delivery_status=$3 WHERE provider=$1 AND provider_id=$2
+      AND (delivery_status IS NULL OR CASE delivery_status WHEN 'read' THEN 4 WHEN 'delivered' THEN 3 WHEN 'sent' THEN 2 WHEN 'accepted' THEN 1 ELSE 0 END <= CASE $3 WHEN 'read' THEN 4 WHEN 'delivered' THEN 3 WHEN 'sent' THEN 2 ELSE 5 END)`,[provider,providerId,status]);
+  };
+  if(event.provider==="resend" && ["email.delivered","email.bounced","email.complained","email.failed"].includes(payload.type)) await updateDelivery("resend",payload.data?.email_id,payload.type.slice(6));
+  if(event.kind!=="incoming"&&["email.delivered","email.failed","email.bounced","email.complained","delivered","read"].includes(event.kind)) await updateDelivery(event.provider,event.provider_id,event.kind.replace(/^email\./,""));
   if (event.provider === "resend") {
     if (payload.type === "email.received") {
       const result = await new Resend(c.integrations.RESEND_API_KEY).emails.receiving.get(
@@ -329,6 +344,7 @@ export async function processEvent(db: Database, c: Config, s: Settings, eventId
       for (const change of entry.changes ?? []) {
         if (change.value?.metadata?.phone_number_id !== c.integrations.WHATSAPP_PHONE_NUMBER_ID)
           continue;
+        for(const status of change.value?.statuses??[]) if(["sent","delivered","read","failed"].includes(status.status)) await updateDelivery("whatsapp",status.id,status.status);
         for (const m of change.value?.messages ?? []) {
           const media = ["image", "document", "audio", "video", "sticker"].includes(m.type)
             ? { id: m[m.type]?.id, type: m.type }

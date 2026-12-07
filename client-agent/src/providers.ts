@@ -1,4 +1,5 @@
 import nodemailer from "nodemailer";
+import MailComposer from "nodemailer/lib/mail-composer/index.js";
 import { Resend } from "resend";
 import type { Config, Settings } from "./config.js";
 import { apiJson } from "./network.js";
@@ -15,6 +16,9 @@ export type Envelope = {
   template?: any;
   media?: any;
   unsubscribeUrl: string;
+  cc?: string[];
+  bcc?: string[];
+  attachments?: {name:string;type:string;content:string}[];
 };
 export type Receipt = { id: string; threadId?: string; rfcMessageId?: string };
 export class SubmissionError extends Error {
@@ -90,7 +94,7 @@ export async function sendEmail(c: Config, s: Settings, m: Envelope): Promise<Re
   if (s.emailProvider === "resend") {
     try {
       const result = await new Resend(e.RESEND_API_KEY).emails.send(
-        { from, to: [m.to], replyTo, subject: m.subject, text: m.text, headers },
+        { from, to: [m.to], cc:m.cc?.length ? m.cc : undefined,bcc:m.bcc?.length ? m.bcc : undefined,attachments:m.attachments?.map(a=>({filename:a.name,content:a.content,contentType:a.type})),replyTo, subject: m.subject, text: m.text, headers },
         { idempotencyKey: `client-agent/${m.id}` },
       );
       if (result.error) {
@@ -107,21 +111,9 @@ export async function sendEmail(c: Config, s: Settings, m: Envelope): Promise<Re
   if (s.emailProvider === "gmail") {
     let access: string;
     try { access = await gmailToken(c); await checkProviderSender(c, "gmail", access); } catch { throw new SubmissionError(false); }
-    const raw = [
-      `From: ${from}`,
-      `To: ${header(m.to)}`,
-      `Reply-To: ${replyTo}`,
-      `Subject: =?UTF-8?B?${Buffer.from(m.subject).toString("base64")}?=`,
-      ...Object.entries(headers).map(([k, v]) => `${k}: ${v}`),
-      "MIME-Version: 1.0",
-      "Content-Type: text/plain; charset=UTF-8",
-      "Content-Transfer-Encoding: base64",
-      "",
-      Buffer.from(m.text)
-        .toString("base64")
-        .match(/.{1,76}/g)
-        ?.join("\r\n") ?? "",
-    ].join("\r\n");
+    const compiled = new MailComposer({from,to:header(m.to),cc:m.cc,bcc:m.bcc,replyTo,subject:m.subject,text:m.text,headers,attachments:m.attachments?.map(a=>({filename:a.name,content:Buffer.from(a.content,"base64"),contentType:a.type}))}).compile();
+    compiled.keepBcc = true;
+    const raw = await compiled.build();
     try {
       const r = await apiJson("https://gmail.googleapis.com/gmail/v1/users/me/messages/send", {
         method: "POST",
@@ -147,6 +139,9 @@ export async function sendEmail(c: Config, s: Settings, m: Envelope): Promise<Re
         body: JSON.stringify({
           sender,
           to: [{ email: m.to }],
+          ...(m.cc?.length ? {cc:m.cc.map(email=>({email}))} : {}),
+          ...(m.bcc?.length ? {bcc:m.bcc.map(email=>({email}))} : {}),
+          ...(m.attachments?.length ? {attachment:m.attachments.map(a=>({name:a.name,content:a.content}))} : {}),
           replyTo: { email: replyTo },
           subject: m.subject,
           textContent: m.text,
@@ -173,6 +168,8 @@ export async function sendEmail(c: Config, s: Settings, m: Envelope): Promise<Re
     const r = await transport.sendMail({
       from,
       to: m.to,
+      cc:m.cc,bcc:m.bcc,
+      attachments:m.attachments?.map(a=>({filename:a.name,content:Buffer.from(a.content,"base64"),contentType:a.type})),
       replyTo,
       subject: m.subject,
       text: m.text,
