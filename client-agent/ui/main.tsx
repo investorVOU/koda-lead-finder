@@ -87,13 +87,6 @@ function JsonEditor({
     </Field>
   );
 }
-async function workspaceRequest<T>(label: string, request: Promise<T>) {
-  try {
-    return await request;
-  } catch (error) {
-    throw new Error(label + ": " + (error instanceof Error ? error.message : "Request failed"));
-  }
-}
 function Login({ onLogin }: { onLogin: () => void }) {
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
@@ -253,11 +246,11 @@ function App() {
   const load = useCallback(async () => {
     try {
       const [s, m, l] = await Promise.all([
-        workspaceRequest("Workspace settings", api("/state")),
-        workspaceRequest("Analytics", api("/analytics")),
-        workspaceRequest("Leads", api(
+        api("/state"),
+        api("/analytics"),
+        api(
           `/leads?search=${encodeURIComponent(search)}&stage=${encodeURIComponent(stage)}&minScore=${minScore}&country=${encodeURIComponent(countryFilter)}&currency=${currencyFilter}&pricingProfile=${profileFilter}&service=${serviceFilter}&minValue=${minValue || 0}&maxValue=${maxValue || 1e12}&evidence=${evidenceFilter}`,
-        )),
+        ),
       ]);
       setState(s);
       setMetrics(m);
@@ -419,11 +412,6 @@ function App() {
             </button>
           </div>
         </header>
-        {state.integrationConfigAvailable === false && (
-          <div role="status" className="banner">
-            Integration settings could not be loaded. You can still view your dashboard, but actions that use integrations are unavailable.
-          </div>
-        )}
         {error && (
           <div role="alert" className="banner error">
             {error}
