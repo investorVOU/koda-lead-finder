@@ -45,6 +45,21 @@ import { workerDiagnostics } from "./worker-health.js";
 import {businessCommunicationApi} from "./business-communication.js";
 
 const uuid = z.string().uuid();
+const dashboardReads = new Set(["/api/me", "/api/state", "/api/analytics", "/api/leads"]);
+function runtimeFailureKind(error: unknown) {
+  if (error instanceof z.ZodError) return "invalid_settings";
+  if (error instanceof SyntaxError) return "invalid_stored_config";
+  if (typeof error === "object" && error !== null && "code" in error) {
+    switch (error.code) {
+      case "42P01": return "missing_database_table";
+      case "42703": return "missing_database_column";
+      case "42501": return "database_permission";
+      case "ECONNREFUSED":
+      case "ETIMEDOUT": return "database_connection";
+    }
+  }
+  return "config_load_failed";
+}
 export async function buildApp(
   db: Database,
   base: Config,
@@ -52,6 +67,15 @@ export async function buildApp(
   workerState?: () => unknown,
 ) {
   const { context, config: c } = requestConfig(base);
+  async function loadRuntimeSnapshot() {
+    try {
+      return await runtimeConfig(db, base);
+    } catch (error) {
+      // Do not log errors verbatim: they can contain provider values or SQL data.
+      console.error("[client-agent] runtime configuration unavailable", runtimeFailureKind(error));
+      return null;
+    }
+  }
   const app = Fastify({ logger: false, bodyLimit: 1_000_000, trustProxy: false });
   await app.register(cookie);
   await app.register(rateLimit, { max: 120, timeWindow: "1 minute" });
@@ -69,11 +93,6 @@ export async function buildApp(
     { parseAs: "string" },
     (_request, body, done) => done(null, Object.fromEntries(new URLSearchParams(body as string))),
   );
-  app.addHook("onRequest", (req, _reply, done) => {
-    if (["/health", "/internal/worker-health"].includes(req.url.split("?")[0]))
-      return context.run(base, done);
-    void runtimeConfig(db, base).then((snapshot) => context.run(snapshot, done), done);
-  });
   app.addHook("onRequest", async (req, reply) => {
     reply
       .header("X-Content-Type-Options", "nosniff")
@@ -119,6 +138,26 @@ export async function buildApp(
       )
         return reply.code(403).send({ error: "Invalid origin or CSRF token" });
     }
+  });
+  // Authenticate and enforce CSRF before loading provider settings. Public UI
+  // assets and DB-only dashboard operations must not depend on provider secrets.
+  app.addHook("preHandler", (req, reply, done) => {
+    const path = req.url.split("?")[0];
+    const read = req.method === "GET" || req.method === "HEAD";
+    if (
+      (!path.startsWith("/api/") && !path.startsWith("/internal/")) ||
+      path === "/internal/worker-health" ||
+      (req.method === "POST" && (path === "/api/login" || path === "/api/logout")) ||
+      (read && dashboardReads.has(path))
+    )
+      return context.run(base, done);
+    void loadRuntimeSnapshot().then(
+      (snapshot) => {
+        if (snapshot) return context.run(snapshot, done);
+        reply.code(503).send({ error: "Integration configuration unavailable." });
+      },
+      () => done(new Error("Runtime configuration unavailable")),
+    );
   });
   app.setErrorHandler((error, _req, reply) => {
     if (error instanceof z.ZodError)
@@ -232,13 +271,20 @@ export async function buildApp(
     reply.clearCookie("client_agent_session", { path: "/" });
     return { ok: true };
   });
-  app.get("/api/state", async () => ({
-    settings: await settings(db),
-    profile: await profile(db),
-    pricingProfiles: await pricingProfiles(db),
-    providers: providerStatus(c, await settings(db)),
-    stages,
-  }));
+  app.get("/api/state", async () => {
+    const saved = await settings(db);
+    const snapshot = await loadRuntimeSnapshot();
+    // This object is used for display only; never run an action with a fallback.
+    const status = snapshot ?? { ...base, integrations: {}, OUTBOUND_ENABLED: "false", DRY_RUN: "true" } as Config;
+    return {
+      settings: saved,
+      profile: await profile(db),
+      pricingProfiles: await pricingProfiles(db),
+      providers: providerStatus(status, saved),
+      integrationConfigAvailable: snapshot !== null,
+      stages,
+    };
+  });
   app.put("/api/profile", async (req) => {
     return saveConfiguration(db, "profile", req.body);
   });

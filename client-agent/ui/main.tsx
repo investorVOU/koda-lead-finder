@@ -412,6 +412,11 @@ function App() {
             </button>
           </div>
         </header>
+        {state.integrationConfigAvailable === false && (
+          <div role="status" className="banner">
+            Integration settings could not be loaded. You can still view your dashboard, but actions that use integrations are unavailable.
+          </div>
+        )}
         {error && (
           <div role="alert" className="banner error">
             {error}
