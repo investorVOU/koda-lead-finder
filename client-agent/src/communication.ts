@@ -3,7 +3,7 @@ import type { FastifyInstance } from "fastify";
 import type { Config } from "./config.js";
 import { activity, settings, profile, type Database, type Db } from "./db.js";
 import { getLead, normalizeContact } from "./leads.js";
-import { contactPolicy, eligible, withinHours, suppressBusiness } from "./compliance.js";
+import { contactPolicy, eligible, suppressBusiness } from "./compliance.js";
 import { seal, unseal, hash, optoutToken } from "./security.js";
 import { runtimeConfig } from "./runtime-config.js";
 import { providerStatus } from "./providers.js";
@@ -74,7 +74,6 @@ export async function additionalRecipientDecision(db: Db,c: Config,s: Awaited<Re
     const lead = (await db.query("SELECT * FROM businesses WHERE id=$1",[ct.business_id])).rows[0];
     const decision = manual ? await contactPolicy(db,c,s,lead,ct) : await eligible(db,c,s,p,lead,ct,m,body,now);
     if (!decision.allowed) return {allowed:false,reason:`CC/BCC: ${decision.reason}`};
-    if(manual&&!withinHours(lead.timezone,s,now))return {allowed:false,reason:"CC/BCC recipient timezone missing or outside local business hours"};
     if(manual && m.kind==="initial" && (await db.query("SELECT 1 FROM messages WHERE id<>$1 AND direction='outbound' AND kind='initial' AND (contact_id=$2 OR cc ? $3 OR bcc ? $3) AND (status IN ('sent','sending','uncertain') OR external_opened_at IS NOT NULL)",[m.id,ct.id,ct.address])).rows.length) return {allowed:false,reason:"CC/BCC recipient already contacted; duplicate prevented"};
   }
   return {allowed:true,reason:"All recipients checked"};
@@ -94,7 +93,6 @@ export async function messageDecision(db: Db,c: Config,m: any,manual=false,now=n
   const decision = manual ? await contactPolicy(db,c,s,lead,ct) : await eligible(db,c,s,p,lead,ct,{...m,approved_at:new Date(),approved_hash:hash(body)},body,now);
   if (!decision.allowed) return decision;
   if (manual) {
-    if (!withinHours(lead.timezone,s)) return {allowed:false,reason:"Recipient timezone missing or outside local business hours"};
     if (!p.name || !p.businessName || !p.postalAddress) return {allowed:false,reason:"Complete sender identity and postal address"};
   }
   if ((await db.query("SELECT 1 FROM messages WHERE business_id=$1 AND id<>$2 AND direction='outbound' AND (status IN ('sending','uncertain') OR (kind='initial' AND status='sent' AND $3='initial') OR external_opened_at IS NOT NULL) LIMIT 1",[m.business_id,m.id,m.kind])).rows.length) return {allowed:false,reason:"Previous outreach or external composition requires review; duplicate contact prevented"};

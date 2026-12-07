@@ -3,28 +3,6 @@ import { addressHash, hash } from "./security.js";
 import type { Db } from "./db.js";
 import { senderApproval, replyMonitoring } from "./email-identity.js";
 
-export function withinHours(timezone: string | null, s: Settings, now = new Date()) {
-  if (!timezone) return false;
-  try {
-    const parts = new Intl.DateTimeFormat("en-US", {
-      timeZone: timezone,
-      hour: "numeric",
-      hourCycle: "h23",
-      weekday: "short",
-    }).formatToParts(now);
-    const hour = Number(parts.find((p) => p.type === "hour")?.value);
-    const weekday = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].indexOf(
-      parts.find((p) => p.type === "weekday")?.value ?? "",
-    );
-    return (
-      s.businessHours.weekdays.includes(weekday) &&
-      hour >= s.businessHours.start &&
-      hour < s.businessHours.end
-    );
-  } catch {
-    return false;
-  }
-}
 export type Eligibility = { allowed: boolean; reason: string; retryable?: boolean };
 const no = (reason: string, retryable = false): Eligibility => ({
   allowed: false,
@@ -130,8 +108,6 @@ export async function eligible(
   if (!["email", "whatsapp"].includes(contact.channel)) return no("Unsupported channel");
   if (!p.name || !p.businessName || !p.postalAddress)
     return no("Complete sender identity and postal address");
-  if (!withinHours(lead.timezone, s, now))
-    return no("Recipient timezone missing or outside local business hours", !!lead.timezone);
   if (
     (
       await db.query("SELECT 1 FROM suppressions WHERE address_hash=$1", [

@@ -24,7 +24,7 @@ import {
   csvCell,
   optoutToken,
 } from "../src/security.js";
-import { withinHours, eligible, contactPolicy, suppressBusiness } from "../src/compliance.js";
+import { eligible, contactPolicy, suppressBusiness } from "../src/compliance.js";
 import { claim, enqueue, recover, runOne } from "../src/queue.js";
 import { aiJson, DeferredJob, retryDelay } from "../src/ai.js";
 import { deliver, compose, dueFollowups, providerHealth, deleteLead } from "../src/outreach.js";
@@ -248,13 +248,10 @@ test("SSRF denies private IPs, mapped addresses, rebinding, credentials and non-
     ),
   );
 });
-test("atomic daily budget caps and deterministic local business hours", async () => {
+test("atomic daily budget caps", async () => {
   assert.equal(await reserve(db, "api", 1, 2), true);
   assert.equal(await reserve(db, "api", 1, 2), true);
   assert.equal(await reserve(db, "api", 1, 2), false);
-  assert.equal(withinHours(null, defaults), false);
-  assert.equal(withinHours("UTC", defaults, new Date("2026-12-07T10:00:00Z")), true);
-  assert.equal(withinHours("UTC", defaults, new Date("2026-12-06T10:00:00Z")), false);
 });
 test("public contact and valid MX never imply consent or Resend eligibility", async () => {
   const { lead, contact } = await contactFixture();
