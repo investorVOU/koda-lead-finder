@@ -8,6 +8,11 @@ It lives entirely inside `client-agent/`; the existing KodarAi app and its custo
 automatically submits eligible messages without individual approval after explicit activation.
 No outreach is sent by installing, building, testing or running the setup script.
 
+Mail, WhatsApp and Outreach Center share persisted communication history, editable drafts,
+research-based AI assistance, templates, eligibility checks and the existing autonomous worker.
+See [Communication workspace deployment and persistence](docs/COMMUNICATION_WORKSPACE.md)
+for the migration, provider capabilities and data-hydration audit.
+
 ## Start locally
 
 Requires Node 22+, npm and PostgreSQL 17 (Docker is the simplest local option).

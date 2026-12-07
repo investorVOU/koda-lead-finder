@@ -21,6 +21,7 @@ import { DeferredJob } from "./ai.js";
 import { runtimeConfig } from "./runtime-config.js";
 import { emailProviders } from "./email-identity.js";
 import { additionalRecipientDecision } from "./communication.js";
+import { senderFooter } from "./message-content.js";
 
 export function initialText(lead: any, p: Profile, finding: Finding, service: string, s: Settings) {
   const greeting = s.tone === "formal" ? `Hello ${lead.name} team,` : `Hi ${lead.name} team,`;
@@ -172,7 +173,7 @@ export async function deliver(
   senders: Senders = { email: sendEmail, whatsapp: sendWhatsApp },
 ) {
   const pinned = (await db.query("SELECT provider,mode FROM messages WHERE id=$1",[messageId])).rows[0];
-  if(pinned?.mode && emailProviders.includes(pinned.provider)) c = await runtimeConfig(db,c,pinned.provider);
+  if(pinned && emailProviders.includes(pinned.provider)) c = await runtimeConfig(db,c,pinned.provider);
   let envelope: Envelope | undefined;
   let channel: string | undefined;
   let provider: string | undefined;
@@ -185,7 +186,7 @@ export async function deliver(
     if (m.mode === "manual" || m.external_opened_at || (m.mode && m.status === "draft")) return;
     if (m.scheduled_at && new Date(m.scheduled_at)>new Date()) return;
     const s = await settings(tx);
-    if (m.mode && emailProviders.includes(m.provider)) s.emailProvider=m.provider;
+    if (emailProviders.includes(m.provider)) s.emailProvider=m.provider;
     const p = await profile(tx);
     const lead = (
       await tx.query("SELECT * FROM businesses WHERE id=$1 FOR UPDATE", [m.business_id])
@@ -269,7 +270,7 @@ export async function deliver(
       id: m.id,
       to: contact.address,
       subject: m.subject,
-      text: contact.channel === "email" ? `${body}\n\nNo further contact: ${unsubscribeUrl}` : body,
+      text: contact.channel === "email" ? `${senderFooter(body,p)}\n\nNo further contact: ${unsubscribeUrl}` : body,
       inReplyTo: m.in_reply_to,
       threadId: m.thread_id,
       template: m.template,
@@ -350,7 +351,7 @@ export async function deliver(
   });
 }
 export async function dueFollowups(db: Database, c: Config, s: Settings) {
-  if (s.paused || s.mode === "research") return;
+  if (s.paused) return;
   const p = await profile(db);
   for (const f of (
     await db.query(
@@ -383,6 +384,8 @@ export async function dueFollowups(db: Database, c: Config, s: Settings) {
         return;
       const initial = (await tx.query("SELECT * FROM messages WHERE id=$1", [f.initial_id]))
         .rows[0];
+      if(!initial.mode&&s.mode==="research")return;
+      const autonomous=initial.mode ? initial.mode==="autonomous" : s.mode==="autonomous";
       const initialText = unseal(initial.body, c.ENCRYPTION_KEY);
       const opening =
         initialText.split("\n\n")[1] ??
@@ -401,7 +404,7 @@ export async function dueFollowups(db: Database, c: Config, s: Settings) {
           initial.channel,
           `Re: ${initial.subject}`,
           seal(text, c.ENCRYPTION_KEY),
-          s.mode === "autonomous" ? "queued" : "draft",
+          autonomous ? "queued" : "draft",
           initial.rfc_message_id,
           initial.thread_id,
         ],
@@ -412,7 +415,7 @@ export async function dueFollowups(db: Database, c: Config, s: Settings) {
         "prepared",
       ]);
       await tx.query("UPDATE messages SET mode=$2,provider=$3 WHERE id=$1",[id,initial.mode,initial.provider]);
-      if (s.mode === "autonomous") await enqueue(tx, "send", { messageId: id }, `send:${id}`);
+      if (autonomous) await enqueue(tx, "send", { messageId: id }, `send:${id}`);
     });
   }
 }

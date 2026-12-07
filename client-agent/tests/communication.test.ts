@@ -2,7 +2,7 @@ import {before,after,beforeEach,test} from "node:test";
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
 import {testDb,reset,testConfig,fixtureLead,fixtureProfile} from "./helpers.js";
-import {type Database,settings,profile} from "../src/db.js";
+import {type Database,settings,profile,provisionRuntimeRole} from "../src/db.js";
 import {buildApp} from "../src/app.js";
 import {saveConfiguration} from "../src/persistence.js";
 import {saveMessage,messageDecision} from "../src/communication.js";
@@ -10,8 +10,8 @@ import {ingest,getLead} from "../src/leads.js";
 import {runtimeConfig} from "../src/runtime-config.js";
 import {saveIntegration,integrationList} from "../src/integrations.js";
 import {discoverSignals,storeSignals} from "../src/evidence.js";
-import {deliver} from "../src/outreach.js";
-import {receive,processEvent} from "../src/inbox.js";
+import {deliver,dueFollowups} from "../src/outreach.js";
+import {receive,processEvent,gmailText} from "../src/inbox.js";
 import {seal,unseal} from "../src/security.js";
 let db:Database;
 before(async()=>{db=await testDb();});
@@ -40,6 +40,27 @@ test("partial configuration writes survive fresh retrieval without default reset
 test("configuration rejects invalid patches and preserves operational activation controls",async()=>{
  const before=await settings(db);await assert.rejects(()=>saveConfiguration(db,"settings",{operation:{dryRun:false}}));await assert.rejects(()=>saveConfiguration(db,"settings",{activated:true}));await assert.rejects(()=>saveConfiguration(db,"settings",{timezones:{Nigeria:"Invalid/Zone"}}));assert.deepEqual(await settings(db),before);
 });
+test("concurrent edits to the same configuration field require review while siblings remain intact",async()=>{
+ await saveConfiguration(db,"profile",{bio:"First saved biography",name:"Preserved developer"});
+ await saveConfiguration(db,"profile",{bio:"New biography",_expected:{bio:"First saved biography"}});
+ await assert.rejects(()=>saveConfiguration(db,"profile",{bio:"Stale biography",_expected:{bio:"First saved biography"}}),/another window/);
+ assert.equal((await profile(db)).bio,"New biography");assert.equal((await profile(db)).name,"Preserved developer");
+});
+test("runtime provisioning preserves unchanged policies instead of taking destructive policy locks",async()=>{
+ const commands:string[]=[];const role="client_agent_fixture";
+ const query:Database["query"]=async<T=any>(sql:string,args?:any[])=>{
+   commands.push(sql);let rows:any[]=[];
+   if(sql.includes("FROM pg_roles"))rows=[{rolsuper:false,rolbypassrls:false,rolcreatedb:false,rolcreaterole:false,rolreplication:false,rolinherit:false}];
+   if(sql.includes("FROM pg_tables"))rows=[{tablename:"existing_table"},{tablename:"new_table"}];
+   if(sql.includes("FROM pg_policies")&&args?.[0]==="existing_table")rows=[{roles:[role],qual:"true",with_check:"true"}];
+   return {rows:rows as T[]};
+ };
+ const fixture:Database={query,transaction:async work=>work({query}),close:async()=>{}};
+ await provisionRuntimeRole(fixture,role,"fixture-password-at-least-24-characters");assert.ok(!commands.some(sql=>sql.includes("DROP POLICY")));assert.ok(!commands.some(sql=>sql.includes("CREATE POLICY")&&sql.includes("existing_table")));assert.ok(commands.some(sql=>sql.includes("CREATE POLICY")&&sql.includes("new_table")));
+});
+test("partial pricing profile updates retain saved services, countries and communication rules",async()=>{
+ const {app,headers}=await session();const profiles=(await app.inject({url:"/api/pricing-profiles",headers})).json();const original=profiles[0];const r=await app.inject({method:"PUT",url:`/api/pricing-profiles/${original.id}`,headers,payload:{name:"Updated regional name"}});assert.equal(r.statusCode,200,r.body);assert.deepEqual(r.json().services,original.services);assert.deepEqual(r.json().countries,original.countries);assert.deepEqual(r.json().communication,original.communication);await app.close();
+});
 test("integration hydration returns non-secret values and sources while blank credentials preserve encrypted secrets",async()=>{
  const base={...testConfig,integrations:{SMTP_HOST:"smtp.fixture.example",SMTP_PORT:"465"}};
  await saveIntegration(db,base,"smtp",{enabled:false,revision:0,values:{SMTP_HOST:"saved.fixture.example",SMTP_PASSWORD:"private-password",SMTP_FROM:"owner@fixture.example",SMTP_REPLY_TO:"owner@fixture.example"}});
@@ -58,6 +79,9 @@ test("mail drafts, attachments and templates survive logout and a fresh applicat
 });
 test("stale draft updates fail rather than overwriting a newer saved message",async()=>{
  const {input}=await ready();await saveMessage(db,c,input);await saveMessage(db,c,{...input,body:"Edited message",revision:0});await assert.rejects(()=>saveMessage(db,c,{...input,body:"Stale message",revision:0}),/changed/);assert.equal(unseal((await db.query("SELECT body FROM messages WHERE id=$1",[input.id])).rows[0].body,c.ENCRYPTION_KEY),"Edited message");
+});
+test("editing a saved reply draft preserves its provider thread and reply identifiers",async()=>{
+ const {input,ct}=await ready();const incoming=await receive(db,c,{provider:"gmail",id:"thread-fixture",channel:"email",from:ct.address,text:"Please tell me more",subject:"Project",threadId:"thread-123",messageId:"<incoming@fixture.example>"});const reply={...input,replyToId:incoming!,subject:"Re: Project"};await saveMessage(db,c,reply);await saveMessage(db,c,{...input,subject:"Re: Project",body:"Edited reply after refresh",revision:0});const m=(await db.query("SELECT * FROM messages WHERE id=$1",[input.id])).rows[0];assert.equal(m.thread_id,"thread-123");assert.equal(m.in_reply_to,"<incoming@fixture.example>");assert.equal(m.kind,`reply:${incoming}`);
 });
 test("manual compose enforces evidence, appends opt-out, reserves duplicates and never claims delivery",async()=>{
  const {ct,input}=await ready();await saveMessage(db,c,{...input,mode:"manual"});const {app,headers}=await session();
@@ -93,18 +117,31 @@ test("source evidence preserves exact text, dates and types without creating con
  const {lead}=await ready();await db.query("DELETE FROM consent");
  const text="We are looking for a web developer. We need a mobile app developer; email proposals to team@fixture.example. We offer web development services.";
  const signals=discoverSignals(text,"https://fixture.example/request",new Date().toISOString());assert.equal(signals.length,2);assert.equal(signals[1].evidence,"We need a mobile app developer; email proposals to team@fixture.example.");assert.equal(signals[1].evidenceType,"invitation_to_respond");assert.equal(signals[1].invitedChannel,"email");
- await storeSignals(db,lead.id,signals);await storeSignals(db,lead.id,signals);assert.equal((await db.query("SELECT count(*)::int n FROM signals")).rows[0].n,1);assert.equal((await db.query("SELECT count(*)::int n FROM consent")).rows[0].n,0);
+ await storeSignals(db,lead.id,signals);await storeSignals(db,lead.id,signals);assert.equal((await db.query("SELECT count(*)::int n FROM signals")).rows[0].n,2);assert.equal((await db.query("SELECT count(*)::int n FROM consent")).rows[0].n,0);
  assert.equal(discoverSignals("Public email: hello@fixture.example","https://fixture.example").length,0);assert.equal(discoverSignals("We are looking for a web developer.","https://fixture.example")[0].verified,false);assert.equal(discoverSignals("We are no longer looking for a web developer.","https://fixture.example").length,0);
- const {app,headers}=await session();const list=(await app.inject({url:"/api/leads?evidence=active",headers})).json();assert.equal(list.length,1);const id=(await db.query("SELECT id FROM signals")).rows[0].id;await app.inject({method:"PATCH",url:`/api/evidence/${id}`,headers,payload:{reviewStatus:"rejected"}});assert.equal((await app.inject({url:"/api/leads?evidence=active",headers})).json().length,0);await app.close();
+ const {app,headers}=await session();const list=(await app.inject({url:"/api/leads?evidence=active",headers})).json();assert.equal(list.length,1);for(const {id} of (await db.query("SELECT id FROM signals")).rows)await app.inject({method:"PATCH",url:`/api/evidence/${id}`,headers,payload:{reviewStatus:"rejected"}});assert.equal((await app.inject({url:"/api/leads?evidence=active",headers})).json().length,0);await app.close();
 });
 test("new inbound inquiries use existing contacts and record encrypted supporting evidence without opt-in",async()=>{
  const raw={provider:"gmail",id:"new-inbound-request",channel:"email",from:"new-inquiry@fixture.example",text:"Can you help with a website redesign? I need a consultation.",subject:"Consultation request"};
  const id=await receive(db,c,raw);assert.ok(id);assert.equal(await receive(db,c,raw),null);assert.equal((await db.query("SELECT count(*)::int n FROM contacts")).rows[0].n,1);assert.equal((await db.query("SELECT count(*)::int n FROM consent")).rows[0].n,0);
  const signal=(await db.query("SELECT * FROM signals WHERE evidence_type='inbound_inquiry'")).rows[0];assert.ok(signal.encrypted_evidence);assert.equal(unseal(signal.encrypted_evidence,c.ENCRYPTION_KEY),raw.text);assert.ok(!signal.evidence.includes(raw.text));
 });
+test("incoming HTML-only email remains readable and multipart alternatives do not duplicate the message",()=>{
+ const html={mimeType:"text/html",body:{data:Buffer.from("<head><style>hidden</style></head><p>We need a consultation.</p><script>do not display</script>").toString("base64url")}};
+ assert.equal(gmailText(html),"We need a consultation.");
+ assert.equal(gmailText({mimeType:"multipart/alternative",parts:[html,{mimeType:"text/plain",body:{data:Buffer.from("Plain consultation request").toString("base64url")}}]}),"Plain consultation request");
+});
 test("reply and opt-out cancel prepared follow-up messages immediately",async()=>{
  const {input,ct,lead}=await ready();await saveMessage(db,c,input);await db.query("UPDATE messages SET status='sent' WHERE id=$1",[input.id]);const f=await saveMessage(db,c,{...input,id:randomUUID()});await db.query("UPDATE messages SET kind='followup',status='queued' WHERE id=$1",[f.id]);await db.query("INSERT INTO followups(business_id,contact_id,initial_id,step,due_at,status,message_id) VALUES($1,$2,$3,1,now(),'prepared',$4)",[lead.id,ct.id,input.id,f.id]);
  await receive(db,c,{provider:"gmail",id:"opt-out-fixture",channel:"email",from:ct.address,text:"Please stop contacting me"});assert.equal((await db.query("SELECT status FROM followups")).rows[0].status,"cancelled");assert.equal((await db.query("SELECT status FROM messages WHERE id=$1",[f.id])).rows[0].status,"cancelled");assert.equal((await db.query("SELECT stage FROM businesses WHERE id=$1",[lead.id])).rows[0].stage,"Suppressed");
+});
+test("reviewed messages keep follow-ups in review even if the agent switches to autonomous",async()=>{
+ const {input,ct,lead}=await ready();await saveMessage(db,c,input);await db.query("UPDATE messages SET status='sent' WHERE id=$1",[input.id]);await db.query("INSERT INTO followups(business_id,contact_id,initial_id,step,due_at) VALUES($1,$2,$3,1,now())",[lead.id,ct.id,input.id]);
+ const s=await settings(db);s.mode="autonomous";await dueFollowups(db,c,s);const followup=(await db.query("SELECT * FROM messages WHERE kind='followup'")).rows[0];assert.equal(followup.status,"draft");assert.equal(followup.mode,"review");assert.equal(followup.provider,"gmail");
+});
+test("old WhatsApp synchronization cannot create a fresh API conversation window",async()=>{
+ const {input,ct}=await ready("whatsapp");await db.query("UPDATE contacts SET last_inbound_at=NULL WHERE id=$1",[ct.id]);await receive(db,c,{provider:"whatsapp",id:"old-whatsapp-reply",channel:"whatsapp",from:ct.address,text:"Thanks",receivedAt:new Date(Date.now()-48*3600000).toISOString()});await saveMessage(db,c,{...input,mode:"review"});
+ const m=(await db.query("SELECT * FROM messages WHERE id=$1",[input.id])).rows[0];const decision=await messageDecision(db,c,m);assert.equal(decision.allowed,false);assert.match(decision.reason,/conversation window/);
 });
 test("WhatsApp manual works without Meta credentials and API window enforcement stays separate",async()=>{
  const {input}=await ready("whatsapp");const manual={...input,mode:"manual"};await saveMessage(db,testConfig,manual);const {app,headers}=await session(testConfig as typeof c);const r=await app.inject({method:"POST",url:`/api/communication/messages/${input.id}/open`,headers,payload:{target:"whatsapp"}});assert.equal(r.statusCode,200,r.body);assert.match(r.json().url,/^https:\/\/wa\.me\/2348012345678\?text=/);assert.equal((await db.query("SELECT outcome FROM manual_communications")).rows[0].outcome,"opened");await app.close();

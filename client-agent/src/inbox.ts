@@ -14,6 +14,7 @@ import { providerHealth } from "./outreach.js";
 import { aiJson } from "./ai.js";
 import { inboundEvidence } from "./evidence.js";
 import { ingest, normalizeContact } from "./leads.js";
+import { readableHtml } from "./message-content.js";
 import {
   pricingProfiles,
   publicPricingContext,
@@ -31,6 +32,7 @@ export const inboundSchema = z.object({
   text: z.string().max(30000),
   subject: z.string().max(300).default(""),
   to: z.string().email().optional(),
+  receivedAt:z.string().datetime().optional().refine(value=>!value||Date.parse(value)<=Date.now()+300000,"Incoming timestamp is in the future"),
   threadId: z.string().max(500).optional(),
   messageId: z.string().max(500).optional(),
   inReplyTo: z.string().max(500).optional(),
@@ -61,8 +63,8 @@ export async function receive(db: Database, c: Config, raw: unknown) {
     }
     const id = randomUUID();
     const inserted = await tx.query(
-      `INSERT INTO messages(id,business_id,contact_id,channel,direction,kind,subject,body,status,provider,provider_id,thread_id,rfc_message_id,in_reply_to,media)
-      VALUES($1,$2,$3,$4,'inbound','reply',$5,$6,'received',$7,$8,$9,$10,$11,$12) ON CONFLICT(provider,provider_id) DO NOTHING RETURNING id`,
+      `INSERT INTO messages(id,business_id,contact_id,channel,direction,kind,subject,body,status,provider,provider_id,thread_id,rfc_message_id,in_reply_to,media,created_at)
+      VALUES($1,$2,$3,$4,'inbound','reply',$5,$6,'received',$7,$8,$9,$10,$11,$12,COALESCE($13::timestamptz,now())) ON CONFLICT(provider,provider_id) DO NOTHING RETURNING id`,
       [
         id,
         contact.business_id,
@@ -76,15 +78,16 @@ export async function receive(db: Database, c: Config, raw: unknown) {
         input.messageId,
         input.inReplyTo,
         JSON.stringify(input.media ?? null),
+        input.receivedAt,
       ],
     );
     if (!inserted.rows.length) return null;
-    await inboundEvidence(tx,c,contact.business_id,id,input.text,input.channel);
+    await inboundEvidence(tx,c,contact.business_id,id,input.text,input.channel,input.receivedAt);
     await tx.query(
-      "UPDATE businesses SET last_inbound_at=now(),stage=CASE WHEN stage IN ('Suppressed','Won','Lost') THEN stage ELSE 'Responded' END WHERE id=$1",
-      [contact.business_id],
+      "UPDATE businesses SET last_inbound_at=GREATEST(last_inbound_at,COALESCE($2::timestamptz,now())),stage=CASE WHEN stage IN ('Suppressed','Won','Lost') THEN stage ELSE 'Responded' END WHERE id=$1",
+      [contact.business_id,input.receivedAt],
     );
-    await tx.query("UPDATE contacts SET last_inbound_at=now() WHERE id=$1", [contact.id]);
+    await tx.query("UPDATE contacts SET last_inbound_at=GREATEST(last_inbound_at,COALESCE($2::timestamptz,now())) WHERE id=$1", [contact.id,input.receivedAt]);
     await tx.query(
       "UPDATE followups SET status='cancelled' WHERE business_id=$1 AND status IN ('pending','prepared')",
       [contact.business_id],
@@ -325,7 +328,7 @@ export async function processEvent(db: Database, c: Config, s: Settings, eventId
         id: payload.data.email_id,
         channel: "email",
         from,
-        text: data.text ?? "",
+        text: data.text || (data.html ? readableHtml(data.html):""),
         subject: data.subject ?? "",
         messageId: data.message_id ?? payload.data.message_id,
         inReplyTo: headers["in-reply-to"] ?? undefined,
@@ -354,6 +357,7 @@ export async function processEvent(db: Database, c: Config, s: Settings, eventId
             id: m.id,
             channel: "whatsapp",
             from: m.from,
+            ...(m.timestamp ? {receivedAt:new Date(Number(m.timestamp)*1000).toISOString()}:{}),
             text:
               m.text?.body ??
               m.button?.text ??
@@ -376,18 +380,26 @@ export async function processEvent(db: Database, c: Config, s: Settings, eventId
   await db.query("UPDATE provider_events SET processed_at=now() WHERE id=$1", [eventId]);
   await providerHealth(db, c, s);
 }
-function gmailText(part: any): string {
-  if (part.mimeType === "text/plain" && part.body?.data)
-    return Buffer.from(part.body.data, "base64url").toString("utf8");
-  return (part.parts ?? []).map(gmailText).filter(Boolean).join("\n");
+export function gmailText(part: any): string {
+  const collect=(node:any,type:string):string[]=>{
+    if(node.filename)return [];
+    if(node.mimeType===type&&node.body?.data)return [Buffer.from(node.body.data,"base64url").toString("utf8")];
+    return (node.parts??[]).flatMap((child:any)=>collect(child,type));
+  };
+  const plain=collect(part,"text/plain");
+  return plain.length ? plain.join("\n") : collect(part,"text/html").map(readableHtml).join("\n");
 }
 export async function pollGmail(db: Database, c: Config) {
   if (!c.integrations.GMAIL_REFRESH_TOKEN) return;
   const access = await gmailToken(c);
   const profile = await apiJson("https://gmail.googleapis.com/gmail/v1/users/me/profile", { headers: { Authorization: `Bearer ${access}` } });
   const mailboxHash = hash(mailbox(profile.emailAddress));
+  const scan=(await db.query("SELECT value FROM cursors WHERE key='gmail-scan'")).rows[0]?.value;
+  const since=scan?.since ?? Math.floor((Date.now()-7*86400000)/1000);
+  const startedAt=scan?.startedAt ?? new Date().toISOString();
+  const query=new URLSearchParams({q:`in:inbox after:${since}`,maxResults:"50",...(scan?.pageToken?{pageToken:scan.pageToken}:{})});
   const data = await apiJson(
-    "https://gmail.googleapis.com/gmail/v1/users/me/messages?q=in%3Ainbox%20newer_than%3A7d&maxResults=50",
+    `https://gmail.googleapis.com/gmail/v1/users/me/messages?${query}`,
     { headers: { Authorization: `Bearer ${access}` } },
   );
   for (const item of data.messages ?? []) {
@@ -418,8 +430,12 @@ export async function pollGmail(db: Database, c: Config) {
       threadId: m.threadId,
       messageId: headers["message-id"],
       inReplyTo: headers["in-reply-to"],
+      ...(m.internalDate?{receivedAt:new Date(Number(m.internalDate)).toISOString()}:{}),
     });
   }
+  const next=data.nextPageToken ? {since,startedAt,pageToken:data.nextPageToken} : {since:Math.floor(Date.parse(startedAt)/1000)-86400};
+  await db.query("INSERT INTO cursors(key,value) VALUES('gmail-scan',$1) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value",[JSON.stringify(next)]);
+  if(data.nextPageToken)await enqueue(db,"gmail",{},`gmail-page:${data.nextPageToken}:${startedAt}`);
   await db.query("INSERT INTO cursors(key,value) VALUES('gmail-last-success',$1) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value", [JSON.stringify({ at: new Date().toISOString() })]);
   await db.query("INSERT INTO cursors(key,value) VALUES('gmail-mailbox',$1) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value", [JSON.stringify({mailboxHash,at:new Date().toISOString()})]);
 }

@@ -1,5 +1,9 @@
 # Deployment and operation
 
+For Mail, WhatsApp, Outreach Center, Evidence Discovery, encrypted drafts and the persistence
+audit, follow [Communication workspace](COMMUNICATION_WORKSPACE.md). This release requires
+the additive communication migration before startup; the existing single Render service is retained.
+
 ## Independent email identities
 
 Settings → Integrations now keeps separate `RESEND_FROM`/`RESEND_REPLY_TO`,

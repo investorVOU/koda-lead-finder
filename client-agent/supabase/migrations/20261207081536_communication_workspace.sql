@@ -16,6 +16,9 @@ ALTER TABLE signals ADD COLUMN IF NOT EXISTS confidence numeric NOT NULL DEFAULT
 ALTER TABLE signals ADD COLUMN IF NOT EXISTS review_status text NOT NULL DEFAULT 'pending';
 ALTER TABLE signals ADD COLUMN IF NOT EXISTS reviewed_at timestamptz;
 ALTER TABLE signals ADD COLUMN IF NOT EXISTS encrypted_evidence text;
+-- Preserve every distinct quotation on a page, rather than one quotation per kind.
+ALTER TABLE signals DROP CONSTRAINT IF EXISTS signals_business_id_source_url_kind_key;
+CREATE UNIQUE INDEX IF NOT EXISTS signals_source_quotation ON signals(business_id,source_url,kind,md5(evidence));
 CREATE INDEX IF NOT EXISTS signals_active_requests ON signals(business_id,published_at DESC) WHERE review_status<>'rejected';
 CREATE INDEX IF NOT EXISTS messages_workspace ON messages(channel,created_at DESC);
 CREATE TABLE IF NOT EXISTS message_templates (

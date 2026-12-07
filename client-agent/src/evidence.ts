@@ -24,7 +24,7 @@ export function discoverSignals(text: string, url: string, publishedAt: string |
 export async function storeSignals(db: Db, businessId: string, signals: ReturnType<typeof discoverSignals>) {
   for (const sig of signals) await db.query(
     `INSERT INTO signals(business_id,kind,evidence,source_url,published_at,verified,requested_service,invited_channel,evidence_type,confidence)
-     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT(business_id,source_url,kind) DO NOTHING`,
+     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT DO NOTHING`,
     [businessId,sig.kind,sig.evidence,sig.sourceUrl,sig.publishedAt,sig.verified,sig.requestedService,sig.invitedChannel,sig.evidenceType,sig.confidence]);
 }
 export async function discoverEvidence(db: Database, c: Config, businessId: string, sourceUrl?: string) {
@@ -40,11 +40,11 @@ export async function discoverEvidence(db: Database, c: Config, businessId: stri
   await activity(db,"evidence","Source evidence checked",businessId,{count:signals.length});
   if (signals.length) await enqueue(db,"qualify",{businessId},`evidence-qualify:${businessId}:${Date.now()}`);
 }
-export async function inboundEvidence(db: Db,c: Config,businessId: string,messageId: string,text: string,channel: string) {
+export async function inboundEvidence(db: Db,c: Config,businessId: string,messageId: string,text: string,channel: string,receivedAt?:string) {
   if (!/(?:need|looking|interested|inquir|consultation|quote|proposal|meeting|discuss|help with|can you|could you)/i.test(text) || /unsubscrib|do not contact|not interested/i.test(text)) return;
   await db.query(`INSERT INTO signals(business_id,kind,evidence,encrypted_evidence,source_url,published_at,verified,invited_channel,evidence_type,confidence,requested_service)
-    VALUES($1,'inbound_inquiry','Inbound inquiry (private message)',$2,$3,now(),true,$4,'inbound_inquiry',1,'Review inquiry') ON CONFLICT DO NOTHING`,
-    [businessId,seal(text.slice(0,3000),c.ENCRYPTION_KEY),`${c.APP_URL}/?page=${channel === "email" ? "Mail" : "WhatsApp"}&message=${messageId}`,channel]);
+    VALUES($1,'inbound_inquiry','Inbound inquiry (private message)',$2,$3,COALESCE($5::timestamptz,now()),true,$4,'inbound_inquiry',1,'Review inquiry') ON CONFLICT DO NOTHING`,
+    [businessId,seal(text.slice(0,3000),c.ENCRYPTION_KEY),`${c.APP_URL}/?page=${channel === "email" ? "Mail" : "WhatsApp"}&message=${messageId}`,channel,receivedAt]);
 }
 export function visibleSignal(signal: any,c: Config) {
   const { encrypted_evidence, ...safe } = signal;

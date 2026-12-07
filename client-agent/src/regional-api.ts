@@ -15,15 +15,18 @@ import {
 } from "./pricing.js";
 import { hash } from "./security.js";
 import { enqueue } from "./queue.js";
+import { mergeFields } from "./persistence.js";
 const id = z.string().uuid();
 export function regionalApi(app: FastifyInstance, db: Database) {
   app.get("/api/pricing-profiles", () => pricingProfiles(db));
-  app.put("/api/pricing-profiles/:id", async (req, reply) => {
-    const value = pricingProfileSchema.parse(req.body);
-    if (value.id !== (req.params as any).id)
-      return reply.code(400).send({ error: "Profile ID must match the route" });
-    await db.transaction(async (tx) => {
+  app.put("/api/pricing-profiles/:id", async (req) => {
+    const patch=z.record(z.string(),z.unknown()).parse(req.body);
+    const profileId=z.string().regex(/^[a-z0-9_-]{1,100}$/).parse((req.params as any).id);
+    return db.transaction(async (tx) => {
       await tx.query("SELECT pg_advisory_xact_lock(9012030)");
+      const current=(await tx.query("SELECT value FROM pricing_profiles WHERE id=$1 FOR UPDATE",[profileId])).rows[0]?.value;
+      const value=pricingProfileSchema.parse(mergeFields(current??{id:profileId},patch));
+      if(value.id!==profileId)throw Object.assign(new Error("Profile ID must match the route"),{statusCode:400});
       const others = (await pricingProfiles(tx)).filter((x) => x.id !== value.id);
       if (value.enabled && value.fallback && others.some((x) => x.enabled && x.fallback))
         throw Object.assign(new Error("Disable the previous fallback before enabling a new one"), {
@@ -43,8 +46,8 @@ export function regionalApi(app: FastifyInstance, db: Database) {
         { offset: 0, revision: Date.now() },
         `revalue-pricing:${value.id}:${Date.now()}`,
       );
+      return value;
     });
-    return value;
   });
   app.delete("/api/pricing-profiles/:id", async (req) => {
     const profileId = z

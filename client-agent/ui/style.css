@@ -1083,6 +1083,11 @@ button + button {
   min-width: 180px;
   max-width: 320px;
 }
+.business-mail-search { width: min(100%, 520px); }
+.business-mail .metric { padding: 16px; box-shadow: none; }
+.business-mail .metric strong { font-size: 26px; }
+.business-mail > .panel { border-radius: 12px; }
+.business-mail td { max-width: 320px; overflow-wrap: anywhere; }
 .business-contacts > div {
   margin-bottom: 8px;
 }
@@ -1097,4 +1102,22 @@ button + button {
 .integrations.busy button {
   pointer-events: none;
   opacity: 0.65;
+}
+/* Theme overrides follow the existing component rules so hard-coded light
+   surfaces cannot win the cascade while inheriting light text. */
+@media (prefers-color-scheme: dark) {
+  :root { color-scheme: dark; }
+  .shell > aside, .mobile-topbar { background: #14261c; color: #dcebe2; }
+  .panel, .intro, .metric, .compose-window { background: var(--surface); color: #dcebe2; }
+  button, .button, input, select, textarea { background: var(--surface); color: #dcebe2; border-color: var(--line); }
+  button:hover, .button:hover, .conversation-row.active { background: var(--soft); color: #dcebe2; }
+  button.primary { background: #236d51; border-color: #3b8e6b; color: #fff; }
+  nav button.active, .info-strip, .banner, .badge, .badge.good { background: var(--soft); color: #cae8d6; border-color: var(--line); }
+  .tabs button { background: transparent; color: #b2c9bc; }
+  .tabs button.active, a { color: #83d6b0; }
+  .error, .error p { color: #ffafa4; }
+  .banner.error { background: #472a27; border-color: #88564e; }
+  .conversation-row { background: transparent; }
+  .communication-progress .finding p { color: #c2d8ca; }
+  .whatsapp-button, .email-button { color: #fff; }
 }

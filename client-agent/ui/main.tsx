@@ -1,12 +1,13 @@
-import React, { useState, useEffect, useCallback, useRef } from "react";
+import React, { useState, useEffect, useCallback, useRef, useId } from "react";
 import { createRoot } from "react-dom/client";
 import { api, setCsrf, download } from "./api";
 import "./style.css";
 import { RegionalPricing, ProspectPricing, RegionalMetrics } from "./regional";
 import { Integrations, OperationControls } from "./integrations";
-import { Contacts, BusinessContacts, ManualWhatsApp } from "./contacts";
+import { Contacts, BusinessContacts } from "./contacts";
 import { Diagnostics } from "./diagnostics";
 import {BusinessCommunication} from "./business-communication";
+import {BusinessMail} from "./business-mail";
 import { CommunicationWorkspace } from "./workspace";
 import { useConfiguration, useFormDraft, SaveIndicator, flushPendingForms } from "./persistence";
 import { EvidenceReview } from "./evidence";
@@ -48,10 +49,11 @@ function Empty({
   );
 }
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
+  const labelId=useId();
   return (
     <label className="field">
-      <span>{label}</span>
-      {children}
+      <span id={labelId}>{label}</span>
+      {React.Children.map(children,child=>React.isValidElement(child)&&typeof child.type==="string"&&["input","select","textarea"].includes(child.type)?React.cloneElement(child as React.ReactElement<any>,{"aria-labelledby":labelId}):child)}
     </label>
   );
 }
@@ -340,9 +342,10 @@ function App() {
           CLIENT ACQUISITION <Badge>Private</Badge>
         </div>
         <nav aria-label="Dashboard pages">
-          {pages.map((name, i) => (
+          {pages.map((name) => (
             <React.Fragment key={name}>
             {name === "Outreach Center" && <p className="nav-section">Communication</p>}
+            {name === "Sales Pipeline" && <p className="nav-section">Operations</p>}
             <button
               key={name}
               className={page === name ? "active" : ""}
@@ -350,9 +353,9 @@ function App() {
               onClick={() => void flushPendingForms().then(()=>{setPage(name);setSelected(null);setNavigationOpen(false);}).catch(e=>setError(e.message))}
             >
               <span aria-hidden="true">
-                {["O", "@", "C", "L", ">", "I", "P", "T", "R", "S"][i]}
+                {({Overview:"O","Email Finder":"@",Contacts:"C",Leads:"L",Opportunities:">","Outreach Center":"↗",Mail:"✉",WhatsApp:"W","Unified Inbox":"I","Sales Pipeline":"P","Agent Activity":"A","Regional Pricing":"R",Settings:"S"} as Record<string,string>)[name]}
               </span>
-              {name === "Leads"
+              {name === "Mail" ? "Business emails" : name === "Leads"
                 ? "Businesses"
                 : name === "Opportunities"
                   ? "Qualified Leads"
@@ -385,7 +388,7 @@ function App() {
         <header>
           <div>
             <p className="eyebrow">YOUR BUSINESS DEVELOPMENT WORKSPACE</p>
-            <h1>{page}</h1>
+            <h1>{page === "Mail" ? "Business emails" : page}</h1>
           </div>
           <div className="toolbar">
             <button
@@ -434,7 +437,7 @@ function App() {
           <LeadDetail key={detail.id} lead={detail} state={state} act={act} initialTab={selectedTab} close={() => {setSelected(null);setSelectedTab("Research");}} />
         ) : (
           <>
-            {page === "Mail" && <CommunicationWorkspace key="mail" channel="email" state={state}/>}
+            {page === "Mail" && <BusinessMail/>}
             {page === "WhatsApp" && <CommunicationWorkspace key="whatsapp" channel="whatsapp" state={state}/>}
             {page === "Outreach Center" && <OutreachCenter state={state}/>}
             {page === "Overview" && (
@@ -569,7 +572,7 @@ function App() {
             {page === "Regional Pricing" && <RegionalPricing state={state} act={act} />}
             {page === "Contacts" && <Contacts openBusiness={(id,tab="Research")=>{setSelectedTab(tab);setSelected(id);}} />}
             {page === "Email Finder" && (
-              <EmailFinder state={state} act={act} select={setSelected} />
+              <EmailFinder state={state} act={act} select={(id,tab)=>{setSelectedTab(tab??"Research");setSelected(id);}} />
             )}
             {["Leads", "Opportunities", "Unified Inbox"].includes(page) && (
               <>
@@ -774,7 +777,7 @@ function EmailFinder({
 }: {
   state: any;
   act: any;
-  select: (id: string) => void;
+  select: (id: string,tab?:string) => void;
 }) {
   const [search, setSearch] = useState("");
   const [country, setCountry] = useState("");
@@ -1119,11 +1122,7 @@ function EmailFinder({
                         type="button"
                         className="copy"
                         onClick={() =>
-                          window.open(
-                            `https://wa.me/${r.phone.replace(/[^\d]/g, "")}?text=${encodeURIComponent(`Hello ${r.name} team, I found your business and would like to discuss a possible website or software project. Could we speak briefly?`)}`,
-                            "_blank",
-                            "noopener,noreferrer",
-                          )
+                          select(r.business_id,"WhatsApp manual")
                         }
                       >
                         WhatsApp
@@ -1290,13 +1289,18 @@ function LeadDetail({
   const [contact, setContact] = useState(
     lead.contacts.find((c: any) => ["email", "whatsapp"].includes(c.channel))?.id ?? "",
   );
+  const suggestedEvidence=lead.signals?.find((signal:any)=>signal.review_status!=="rejected"&&["service_request","inbound_inquiry"].includes(signal.kind));
+  const savedConsent=lead.consents?.find((record:any)=>record.contact_id===contact);
   const evidenceDraft=useFormDraft(`evidence:${lead.id}`,{
-    basis: "explicit_opt_in",
-    evidence: "",
-    evidenceUrl: "",
-    expiresAt: "",
+    basis: savedConsent?.basis??"reviewed_business_contact",
+    evidence: savedConsent?.evidence??suggestedEvidence?.evidence??"",
+    evidenceUrl: savedConsent?.evidence_url??suggestedEvidence?.source_url??"",
+    expiresAt: savedConsent?.expires_at??"",
   });
   const {value:consent,set:setConsent}=evidenceDraft;
+  useEffect(()=>{
+    if(evidenceDraft.loaded&&suggestedEvidence&&!consent.evidence&&!consent.evidenceUrl)setConsent({...consent,basis:"reviewed_business_contact",evidence:suggestedEvidence.evidence,evidenceUrl:suggestedEvidence.source_url});
+  },[evidenceDraft.loaded,suggestedEvidence?.id]);
   const [amount, setAmount] = useState("");
   const [currency, setCurrency] = useState("USD");
   const [reference, setReference] = useState("");
@@ -1354,7 +1358,7 @@ function LeadDetail({
         ))}
       </div>
       {tab === "Pricing & scope" && <ProspectPricing lead={lead} state={state} act={act} />}
-      {tab === "WhatsApp manual" && <ManualWhatsApp lead={lead} />}
+      {tab === "WhatsApp manual" && <CommunicationWorkspace channel="whatsapp" state={state} initialLead={lead}/>}
       {tab === "Email" && <CommunicationWorkspace channel="email" state={state} initialLead={lead}/>}
       {tab === "Communication progress" && <BusinessCommunication lead={lead} progress/>}
       {tab === "Research" && (

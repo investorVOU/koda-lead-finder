@@ -76,10 +76,16 @@ export async function provisionRuntimeRole(db: Database, role: string, password:
     );
     await tx.query(`GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA client_agent TO ${role}`);
     for (const t of (
-      await tx.query("SELECT tablename FROM pg_tables WHERE schemaname='client_agent'")
+      await tx.query("SELECT tablename FROM pg_tables WHERE schemaname='client_agent' ORDER BY tablename")
     ).rows) {
       if (!/^[a-z_]+$/.test(t.tablename)) throw new Error("Invalid schema identifier");
-      await tx.query(`DROP POLICY IF EXISTS private_runtime ON client_agent.${t.tablename}`);
+      const policy=(await tx.query("SELECT roles,qual,with_check FROM pg_policies WHERE schemaname='client_agent' AND tablename=$1 AND policyname='private_runtime'",[t.tablename])).rows[0];
+      // Existing policies need no DDL. Replacing every policy during a live
+      // migration acquired exclusive locks across tables used by worker jobs.
+      if(policy){
+        if(!policy.roles.includes(role)||policy.qual!=="true"||policy.with_check!=="true")throw new Error("Existing private runtime policy differs; review before deployment");
+        continue;
+      }
       await tx.query(
         `CREATE POLICY private_runtime ON client_agent.${t.tablename} TO ${role} USING(true) WITH CHECK(true)`,
       );

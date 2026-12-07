@@ -13,11 +13,18 @@ export function mergeFields(current: any, patch: any): any {
 }
 export async function saveConfiguration(db: Database, table: "settings" | "profile", raw: unknown) {
   const patch = z.record(z.string(), z.unknown()).parse(raw);
+  const expected=patch._expected;
+  delete patch._expected;
   return db.transaction(async tx => {
     const row = (await tx.query(`SELECT value FROM ${table} WHERE id=true FOR UPDATE`)).rows[0];
     if (!row) throw new Error("Configuration row missing; run migrations");
     const schema = table === "settings" ? settingsSchema : profileSchema;
     const previous = schema.parse(row.value) as any;
+    const matches=(actual:any,wanted:any):boolean=>{
+      if(wanted && typeof wanted==="object" && !Array.isArray(wanted))return Object.entries(wanted).every(([key,value])=>matches(actual?.[key],value));
+      return JSON.stringify(actual)===JSON.stringify(wanted);
+    };
+    if(expected!==undefined&&!matches(previous,expected))throw Object.assign(new Error("An edited field changed in another window. Reload and review before saving."),{statusCode:409});
     const value = schema.parse(mergeFields(previous, patch)) as any;
     if (table === "settings") {
       if (JSON.stringify(value.operation) !== JSON.stringify(previous.operation))

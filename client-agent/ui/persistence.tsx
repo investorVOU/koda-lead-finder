@@ -15,6 +15,10 @@ function merge(before: any,patch: any): any {
   if(!patch || typeof patch!=="object" || Array.isArray(patch))return patch;
   return {...before,...Object.fromEntries(Object.entries(patch).map(([key,value])=>[key,merge(before?.[key],value)]))};
 }
+function expectedFields(before:any,patch:any):any {
+  if(!patch||typeof patch!=="object"||Array.isArray(patch))return before;
+  return Object.fromEntries(Object.keys(patch).map(key=>[key,expectedFields(before?.[key],patch[key])]));
+}
 // Hydrate only fields which are not locally edited. Polling can never discard a draft.
 export function useConfiguration<T>(initial:T,path:string,autosave=true,method="PUT") {
   const [value,setValue]=useState(initial),[status,setStatus]=useState<SaveState>("Saved"),[error,setError]=useState("");
@@ -33,12 +37,13 @@ export function useConfiguration<T>(initial:T,path:string,autosave=true,method="
     setValue(current.current);
   },[initial]);
   const save=useCallback(async()=>{
-    if(flight.current) { await flight.current; }
+    while(flight.current) { await flight.current; }
     const patch=changedFields(baseline.current,current.current);
     if(patch===undefined) {setStatus("Saved");return;}
     const submitted=current.current;
     setStatus("Saving");
-    const request=api(path,method,patch).then(saved=>{
+    const body=["/settings","/profile"].includes(path)?{...patch,_expected:expectedFields(baseline.current,patch)}:patch;
+    const request=api(path,method,body).then(saved=>{
       const newer=changedFields(submitted,current.current);
       baseline.current=saved;
       current.current=newer===undefined ? saved : merge(saved,newer);
@@ -77,7 +82,7 @@ export function useFormDraft(key:string,initial:any) {
   },[key]); // initial is a fallback only; it is never saved before hydration.
   const save=useCallback(async()=>{
     if(!loaded)return;
-    if(flight.current)await flight.current;
+    while(flight.current)await flight.current;
     if(JSON.stringify(current.current)===JSON.stringify(baseline.current))return;
     const submitted=current.current;setStatus("Saving");
     const request=api(`/form-drafts/${key}`,"PUT",{value:submitted,revision:revision.current}).then(data=>{revision.current=data.revision;baseline.current=submitted;setStatus(JSON.stringify(current.current)===JSON.stringify(submitted)?"Saved":"Unsaved changes");setError("");}).catch(e=>{setStatus("Save failed");setError(e.message);throw e;}).finally(()=>{flight.current=null;});flight.current=request;await request;

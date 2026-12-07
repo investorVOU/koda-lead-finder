@@ -189,6 +189,11 @@ export async function sendWhatsApp(c: Config, m: Envelope): Promise<Receipt> {
   const e = c.integrations;
   if (!e.WHATSAPP_ACCESS_TOKEN || !e.WHATSAPP_PHONE_NUMBER_ID)
     throw new Error("WhatsApp is not configured");
+  if(m.template){
+    if(!e.WHATSAPP_BUSINESS_ACCOUNT_ID)throw new SubmissionError(false);
+    const list=await apiJson(`https://graph.facebook.com/${e.META_GRAPH_VERSION??"v23.0"}/${e.WHATSAPP_BUSINESS_ACCOUNT_ID}/message_templates?fields=name,status,language&limit=100`,{headers:{Authorization:`Bearer ${e.WHATSAPP_ACCESS_TOKEN}`}});
+    if(!list.data?.some((t:any)=>t.name===m.template.name&&t.language===m.template.language&&t.status==="APPROVED"))throw new SubmissionError(false);
+  }
   const content = m.template
     ? {
         type: "template",

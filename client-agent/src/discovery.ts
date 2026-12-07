@@ -193,7 +193,7 @@ export async function discover(db: Database, config: Config, s: Settings) {
     if (region && !(await reserve(db, `discovery:strategy:${region.id}`, 1, region.dailyDiscovery)))
       break;
     const result = await ingest(db, { ...lead, strategyId: region?.id ?? null });
-    if(result.id) await enqueue(db,"evidence",{businessId:result.id,sourceUrl:lead.sourceUrl},`evidence-discovery:${result.id}:${Math.floor(Date.now()/86400000)}`);
+    if(result.id&&!result.created) await enqueue(db,"evidence",{businessId:result.id,sourceUrl:lead.sourceUrl},`evidence-discovery:${result.id}:${Math.floor(Date.now()/86400000)}`);
   }
   cursor.index++;
   await db.query(

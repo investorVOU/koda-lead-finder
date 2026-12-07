@@ -135,6 +135,7 @@ function IntegrationCard({
                 {f.options.map((option:string)=><option key={option} value={option}>{option}</option>)}
               </select> : <input
                 autoComplete="off"
+                aria-label={f.label}
                 type={f.secret ? "password" : "text"}
                 value={Object.hasOwn(values,f.key) ? values[f.key] ?? "" : f.secret ? "" : f.value ?? ""}
                 placeholder={
