@@ -3,7 +3,7 @@ import { activity, profile, settings, type Database } from "./db.js";
 import { enqueue } from "./queue.js";
 import { discover } from "./discovery.js";
 import { research } from "./research.js";
-import { qualify } from "./intelligence.js";
+import { qualify, analyzeOpportunity } from "./intelligence.js";
 import { compose, deliver, deleteLead, dueFollowups, providerHealth } from "./outreach.js";
 import { conversation, pollGmail, processEvent } from "./inbox.js";
 import { notify, flushNotifications } from "./notifications.js";
@@ -53,6 +53,7 @@ export function handlers(db: Database, c: Config): Record<string, (payload: any)
     },
     research: async (p: any) => research(db, c, await settings(db), p.businessId),
     qualify: async (p: any) => qualify(db, c, await settings(db), p.businessId),
+    "analyze-opportunity": async (p: any) => analyzeOpportunity(db, c, await settings(db), p.businessId, p.revision),
     compose: async (p: any) => compose(db, c, await settings(db), p.businessId),
     send: async (p: any) => deliver(db, c, p.messageId),
     followups: async () => dueFollowups(db, c, await settings(db)),
@@ -171,7 +172,7 @@ export async function tick(db: Database, c: Config) {
       await enqueue(tx, "followups", {}, `followups:${minute}`);
       for (const b of (
         await tx.query(
-          "SELECT b.id FROM businesses b WHERE NOT EXISTS(SELECT 1 FROM audits WHERE business_id=b.id) AND stage IN ('Discovered','Researching') ORDER BY discovered_at LIMIT 50",
+          "SELECT b.id FROM businesses b WHERE NOT EXISTS(SELECT 1 FROM audits WHERE business_id=b.id) AND stage IN ('Discovered','Researching') AND NOT EXISTS(SELECT 1 FROM jobs j WHERE j.kind='research' AND j.state IN ('pending','running') AND j.payload->>'businessId'=b.id::text) ORDER BY discovered_at LIMIT 50",
         )
       ).rows)
         await enqueue(

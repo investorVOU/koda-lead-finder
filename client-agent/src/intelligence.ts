@@ -7,6 +7,7 @@ import { enqueue } from "./queue.js";
 import { aiJson } from "./ai.js";
 import { pricingProfiles, storeValuation, publicPricingContext } from "./pricing.js";
 import { leadStrategy, strategyQualified } from "./strategies.js";
+import { hash } from "./security.js";
 export { aiJson } from "./ai.js";
 
 export const classifications = [
@@ -92,41 +93,24 @@ export async function qualify(db: Database, c: Config, s: Settings, businessId: 
   const regional = leadStrategy(s, lead);
   const qualified =
     result.score >= s.minScore && strategyQualified(regional, result.score, valuation);
-  const analysis = await aiJson(
-    db,
-    c,
-    s,
-    z.object({ summary: z.string().max(1200), nextAction: z.string().max(500) }).strict(),
-    {
-      type: "object",
-      properties: { summary: { type: "string" }, nextAction: { type: "string" } },
-      required: ["summary", "nextAction"],
-      additionalProperties: false,
-    },
-    "Analyze this development opportunity using only the supplied evidence and approved skills. Explain fit and uncertainty; never infer wealth from country or make revenue/security claims. Do not reveal internal regional pricing rules.",
-    {
-      business: lead.name,
-      findings: result.findings,
-      signals: lead.signals,
-      skills: p.skills,
-      communication: publicPricingContext(lead, prices),
-    },
-    true,
-  );
+  const revision = hash(JSON.stringify({ audit: lead.audits[0]?.id, score: result.score, findings: result.findings, signals: lead.signals, valuation }));
+  const analyzed = lead.opportunity?.analysisRevision === revision && lead.opportunity?.analysisStatus === "complete";
   const opportunity = {
     ...lead.opportunity,
     service: result.service,
     summary:
-      analysis?.summary ??
+      (analyzed ? lead.opportunity.summary : null) ??
       result.findings
         .slice(0, 3)
         .map((f) => f.summary)
         .join("; "),
     nextAction:
-      analysis?.nextAction ??
+      (analyzed ? lead.opportunity.nextAction : null) ??
       (qualified ? "Check channel eligibility and contact evidence" : "Further research required"),
     classification: result.classification,
     valuation,
+    analysisRevision: revision,
+    analysisStatus: analyzed ? "complete" : "pending",
   };
   await db.query(
     "UPDATE businesses SET score=$2,score_reasons=$3,opportunity=$4,stage=CASE WHEN stage IN ('Discovered','Researching','Qualified') THEN $5 ELSE stage END WHERE id=$1",
@@ -151,6 +135,25 @@ export async function qualify(db: Database, c: Config, s: Settings, businessId: 
     );
   if (qualified)
     await enqueue(db, "compose", { businessId }, `compose:${businessId}`);
+  if (!analyzed && c.integrations.GROQ_API_KEY)
+    await enqueue(db, "analyze-opportunity", { businessId, revision }, `analyze-opportunity:${businessId}:${revision}`);
+}
+export async function analyzeOpportunity(db: Database, c: Config, s: Settings, businessId: string, revision: string) {
+  if (s.paused) return;
+  const lead = await getLead(db, businessId);
+  if (!lead || lead.opportunity?.analysisRevision !== revision || lead.opportunity?.analysisStatus === "complete") return;
+  const p = await profile(db);
+  const prices = await pricingProfiles(db);
+  const analysis = await aiJson(
+    db, c, s,
+    z.object({ summary: z.string().max(1200), nextAction: z.string().max(500) }).strict(),
+    { type: "object", properties: { summary: { type: "string" }, nextAction: { type: "string" } }, required: ["summary", "nextAction"], additionalProperties: false },
+    "Analyze this development opportunity using only the supplied evidence and approved skills. Explain fit and uncertainty; never infer wealth from country or make revenue/security claims. Do not reveal internal regional pricing rules.",
+    { business: lead.name, findings: lead.audits[0]?.findings ?? [], signals: lead.signals, skills: p.skills, communication: publicPricingContext(lead, prices) },
+    true,
+  );
+  if (analysis)
+    await db.query("UPDATE businesses SET opportunity=opportunity || $3::jsonb WHERE id=$1 AND opportunity->>'analysisRevision'=$2", [businessId, revision, JSON.stringify({ ...analysis, analysisStatus: "complete" })]);
 }
 export function fallbackClassification(text: string): z.infer<typeof decisionSchema> {
   const t = text.toLowerCase();

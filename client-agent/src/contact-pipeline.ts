@@ -11,6 +11,7 @@ import { enqueue } from "./queue.js";
 import { searchBusinesses } from "./search.js";
 import { seal, unseal, hash } from "./security.js";
 import { isBusinessSocial } from "./contact-links.js";
+import { DeferredJob } from "./ai.js";
 
 type PublicContact = { channel: string; address: string; sourceUrl: string; method: string };
 const organization =
@@ -246,7 +247,8 @@ export async function discoverContacts(db: Database, c: Config, s: Settings, bus
   if (s.paused || s.finder.paused || s.operation.emergencyStop) return;
   const lead = (await db.query("SELECT * FROM businesses WHERE id=$1", [businessId])).rows[0];
   if (!lead) return;
-  if (!lead.website && c.integrations.SEARXNG_URL) {
+  const searchLimit = Math.max(0, Math.min(100, Number(c.integrations.CONTACT_SEARCH_DAILY_LIMIT ?? 5)));
+  if (!lead.website && c.integrations.SEARXNG_URL && await reserve(db, "contact_search", 1, searchLimit)) {
     await progress(db, businessId, "crawling", "Searching for the official business website", 0, 0);
     try {
       const found = await searchBusinesses(db, c, `${lead.name} ${lead.city} ${lead.country} official website`);
@@ -287,15 +289,10 @@ export async function discoverContacts(db: Database, c: Config, s: Settings, bus
     if (visited.has(url)) continue;
     visited.add(url);
     if (!(await reserve(db, "finder_pages", 1, s.finder.dailyPages))) {
-      errors.push("Daily crawl budget reached; retry scheduled");
-      await enqueue(
-        db,
-        "find-email",
-        { businessId },
-        `contacts-budget:${businessId}:${Date.now()}`,
-        new Date(Date.now() + 3600000),
-      );
-      break;
+      await progress(db, businessId, "deferred", "Daily crawl allowance reached; this job resumes after the UTC daily reset", pages, count, url);
+      // Keep this same persistent job; spawning a new one every retry floods
+      // the queue and incorrectly reports partially scraped sites as complete.
+      throw new DeferredJob(Math.ceil((Date.parse(new Date(Date.now()+86400000).toISOString().slice(0,10))-Date.now())/1000)+5, "Daily crawl allowance reached");
     }
     await progress(db, businessId, "crawling", "Fetching permitted page", pages, count, url);
     try {
@@ -353,7 +350,7 @@ export async function discoverContacts(db: Database, c: Config, s: Settings, bus
       );
     }
   }
-  if (!count && c.integrations.SEARXNG_URL) {
+  if (!count && c.integrations.SEARXNG_URL && await reserve(db, "contact_search", 1, searchLimit)) {
     try {
       const result = await searchBusinesses(
         db,
@@ -406,6 +403,9 @@ export async function discoverContacts(db: Database, c: Config, s: Settings, bus
     pages,
     contacts: total,
   });
+  const audit = (await db.query("SELECT id FROM audits WHERE business_id=$1 ORDER BY created_at DESC LIMIT 1", [businessId])).rows[0];
+  if (audit)
+    await enqueue(db, "qualify", { businessId }, `contact-qualify:${businessId}:${audit.id}:${total}`);
   // No Groq calls occur anywhere in this job.
   for (const ct of (
     await db.query(

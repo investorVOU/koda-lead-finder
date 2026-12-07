@@ -6,6 +6,7 @@ import { getLead, normalizeContact } from "./leads.js";
 import { enqueue } from "./queue.js";
 import { publicPhones } from "./phones.js";
 import { isBusinessSocial } from "./contact-links.js";
+import { DeferredJob } from "./ai.js";
 
 export type Finding = {
   id: string;
@@ -163,7 +164,8 @@ export async function research(db: Database, config: Config, s: Settings, busine
   if (s.paused) return;
   const lead = await getLead(db, businessId);
   if (!lead) return;
-  if (!(await reserve(db, "audits", 1, s.dailyAudits))) return;
+  if (!(await reserve(db, "audits", 1, s.dailyAudits)))
+    throw new DeferredJob(Math.ceil((Date.parse(new Date(Date.now()+86400000).toISOString().slice(0,10))-Date.now())/1000)+5, "Daily audit allowance reached");
   await db.query("UPDATE businesses SET stage='Researching' WHERE id=$1 AND stage='Discovered'", [
     businessId,
   ]);

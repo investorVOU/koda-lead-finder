@@ -36,9 +36,10 @@ export async function contactPolicy(
   s: Settings,
   lead: any,
   contact: any,
+  evidence?: { suppressed: boolean; consent: any },
 ): Promise<Eligibility> {
   if (["Suppressed", "Lost"].includes(lead.stage)) return no("Business is closed or suppressed");
-  if (
+  if (evidence ? evidence.suppressed :
     (
       await db.query("SELECT 1 FROM suppressions WHERE address_hash=$1", [
         addressHash(contact.address, c.ENCRYPTION_KEY),
@@ -49,7 +50,7 @@ export async function contactPolicy(
   const policy = s.countryPolicies[lead.country];
   if (!policy?.enabled || policy.reviewNote.length < 10)
     return no("Country policy requires owner review");
-  const consent = (
+  const consent = evidence ? evidence.consent : (
     await db.query(
       "SELECT * FROM consent WHERE contact_id=$1 ORDER BY recorded_at DESC,id DESC LIMIT 1",
       [contact.id],

@@ -5,10 +5,10 @@ import { z } from "zod";
 import { xlsxContacts } from "./xlsx.js";
 import Papa from "papaparse";
 import type { Config, Settings } from "./config.js";
-import { activity, profile, reserve, settings, type Database, type Db } from "./db.js";
+import { activity, reserve, settings, type Database, type Db } from "./db.js";
 import { apiJson } from "./network.js";
 import { domain, ingest, leadSchema, normalizeContact } from "./leads.js";
-import { hash, seal, unseal, csvCell } from "./security.js";
+import { hash, seal, unseal, csvCell, addressHash } from "./security.js";
 import { enqueue } from "./queue.js";
 import { contactPolicy } from "./compliance.js";
 import { selectedStrategy } from "./strategies.js";
@@ -169,7 +169,9 @@ export async function finderDiscovery(db: Database, c: Config, s: Settings, keyw
   const key =
     keyword ?? s.finder.keywords[cursor.index % Math.max(1, s.finder.keywords.length)] ?? "";
   const service = s.finder.services[cursor.index % Math.max(1, s.finder.services.length)] ?? "";
-  const query = [industry, city, country, key, service].filter(Boolean).join(" ");
+  // Alternate broad business discovery with buying-intent searches. A business
+  // need not publish "looking for a developer" to be discoverable.
+  const query = [industry, city, country, ...(keyword !== undefined || cursor.index % 2 ? [key, service] : [])].filter(Boolean).join(" ");
   const sources = [
     ...(s.finder.searxngEnabled && c.integrations.SEARXNG_URL ? ["searxng"] : []),
     ...(s.finder.osmEnabled && s.finder.osmAreas.length && c.integrations.INTEGRATION_OVERPASS_ENABLED !== "false" ? ["osm"] : []),
@@ -276,7 +278,10 @@ export async function finderDiscovery(db: Database, c: Config, s: Settings, keyw
     }
     const leads = (
       await db.query(
-        "SELECT b.id FROM businesses b WHERE website IS NOT NULL AND (NOT EXISTS(SELECT 1 FROM contacts c WHERE c.business_id=b.id AND c.channel='email') OR b.updated_at<now()-interval '7 days') ORDER BY score DESC LIMIT 25",
+        `SELECT b.id FROM businesses b LEFT JOIN contact_scrapes cs ON cs.business_id=b.id
+         WHERE website IS NOT NULL AND (cs.business_id IS NULL OR cs.updated_at<now()-interval '7 days')
+         AND NOT EXISTS(SELECT 1 FROM jobs j WHERE j.kind='find-email' AND j.state IN ('pending','running') AND j.payload->>'businessId'=b.id::text)
+         ORDER BY score DESC,b.discovered_at LIMIT 25`,
       )
     ).rows;
     for (const lead of leads)
@@ -313,7 +318,6 @@ export const contactFilterSchema = z.object({
 export async function contactRows(db: Db, c: Config, filter: unknown) {
   const f = contactFilterSchema.parse(filter);
   const s = await settings(db);
-  const _p = await profile(db);
   const rows = (
     await db.query(
       `SELECT c.*,b.name,b.website,b.country,b.city,b.industry,b.score,b.stage,b.takeover,b.contacted_channel,b.timezone,b.opportunity,b.source,b.source_attribution,b.estimated_min,b.estimated_max,b.estimate_currency,b.pricing_profile_id,b.recommended_service_id,b.estimation_confidence,b.location_verified,b.id AS business_id,
@@ -324,9 +328,16 @@ export async function contactRows(db: Db, c: Config, filter: unknown) {
       [`%${f.search}%`, f.country, f.industry, f.ids ?? null, f.channel],
     )
   ).rows;
+  const checked = rows.filter((r) => ["email", "whatsapp"].includes(r.channel));
+  const [suppressed, consents] = await Promise.all([
+    db.query("SELECT address_hash FROM suppressions WHERE address_hash=ANY($1::text[])", [checked.map((r) => addressHash(r.address, c.ENCRYPTION_KEY))]),
+    db.query("SELECT DISTINCT ON(contact_id) * FROM consent WHERE contact_id=ANY($1::uuid[]) ORDER BY contact_id,recorded_at DESC,id DESC", [checked.map((r) => r.id)]),
+  ]);
+  const suppressionSet = new Set(suppressed.rows.map((r) => r.address_hash));
+  const consentMap = new Map(consents.rows.map((r) => [r.contact_id, r]));
   const output = [];
   for (const r of rows) {
-    const decision = ["email", "whatsapp"].includes(r.channel) ? await contactPolicy(db, c, s, { ...r, id: r.business_id }, r) : { allowed: false, reason: "Research contact; automatic communication is not supported for this channel" };
+    const decision = ["email", "whatsapp"].includes(r.channel) ? await contactPolicy(db, c, s, { ...r, id: r.business_id }, r, { suppressed: suppressionSet.has(addressHash(r.address, c.ENCRYPTION_KEY)), consent: consentMap.get(r.id) }) : { allowed: false, reason: "Research contact; automatic communication is not supported for this channel" };
     if (f.scope === "eligible" && !decision.allowed) continue;
     output.push({
       ...r,

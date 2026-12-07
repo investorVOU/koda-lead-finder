@@ -8,17 +8,26 @@ export function Contacts({ openBusiness }: { openBusiness: (id: string) => void 
   const [selected, setSelected] = useState<string[]>([]);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
+  const [loading, setLoading] = useState(true);
   const filter = { search, channel, scope };
   useEffect(() => {
     let active = true;
-    const load = () =>
-      api(`/finder/contacts?${new URLSearchParams({ search, channel, scope })}`)
+    let fetching = false;
+    setLoading(true);
+    const load = async () => {
+      if (fetching) return;
+      fetching = true;
+      await api(`/finder/contacts?${new URLSearchParams({ search, channel, scope })}`)
         .then((r) => {
-          if (active) setRows(r);
+          if (active) { setRows(r); setError(""); }
         })
         .catch((e) => {
           if (active) setError(e.message);
+        }).finally(() => {
+          fetching = false;
+          if (active) setLoading(false);
         });
+    };
     void load();
     const timer = setInterval(() => void load(), 5000);
     return () => {
@@ -38,6 +47,7 @@ export function Contacts({ openBusiness }: { openBusiness: (id: string) => void 
     <>
       <section className="panel">
         <h2>Public business contacts</h2>
+        <p role="status">{loading ? "Loading public contacts…" : `${rows.length} contacts match your filters. Updates refresh automatically.`}</p>
         <p>
           Actual extracted contacts with exact source pages. Public listing and DNS/MX records do
           not establish consent or mailbox existence.
@@ -163,7 +173,7 @@ export function Contacts({ openBusiness }: { openBusiness: (id: string) => void 
             </tbody>
           </table>
         </div>
-        {!rows.length && (
+        {!loading && !rows.length && (
           <p>
             No matching extracted contacts yet. Start discovery in Email Finder; blocked or missing
             contacts are explained in each business.

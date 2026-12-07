@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Config } from "./config.js";
 import { activity, settings, type Database } from "./db.js";
-import { runOne } from "./queue.js";
+import { runOne, enqueue } from "./queue.js";
 import { handlers, tick } from "./supervisor.js";
 import { runtimeConfig } from "./runtime-config.js";
 import { redact } from "./security.js";
@@ -108,6 +108,9 @@ export function startWorker(
       while (!registered && !stopping) {
         try {
           await registerWorker(db, base, id);
+          const state = await settings(db);
+          if (!state.paused && !state.operation.emergencyStop && state.finder.scheduled && !state.finder.paused)
+            await enqueue(db, "finder", {}, `finder-startup:${id}`);
           registered = true;
           lastBeat = Date.now();
         } catch (error) {
