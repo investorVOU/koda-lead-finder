@@ -210,19 +210,25 @@ export function BusinessContacts({ lead }: { lead: any }) {
               Copy
             </button>
             {["phone", "whatsapp"].includes(ct.channel) && phone && (
-              <a
+              <button
+                type="button"
                 className="text"
-                href={`https://wa.me/${phone}?text=${encodeURIComponent(whatsappMessage)}`}
-                target="_blank"
-                rel="noreferrer"
+                onClick={() =>
+                  window.open(
+                    `https://wa.me/${phone}?text=${encodeURIComponent(whatsappMessage)}`,
+                    "_blank",
+                    "noopener,noreferrer",
+                  )
+                }
               >
                 WhatsApp
-              </a>
+              </button>
             )}
             {ct.channel === "email" && (
               <button
                 className="text"
-                onClick={() => void api(`/leads/${lead.id}/send-mail`, "POST", {}).then(() => setNotice("Email queued for sending checks")).catch((e) => setNotice(e.message))}
+                title="Queues email preparation, then applies consent, activation, provider, suppression and delivery checks"
+                onClick={() => void api(`/leads/${lead.id}/send-mail`, "POST", {}).then(() => setNotice("Email preparation queued; consent, activation, provider and delivery checks will apply")).catch((e) => setNotice(e.message))}
               >
                 Send mail
               </button>
@@ -277,9 +283,14 @@ export function ManualWhatsApp({ lead }: { lead: any }) {
             <button onClick={() => void copy(ct.phone)}>Copy phone number</button>
             <button onClick={() => void copy(ct.message)}>Copy message</button>
             {ct.url ? (
-              <a className="button" href={ct.url} target="_blank" rel="noreferrer">
+              <button
+                type="button"
+                onClick={() =>
+                  window.open(ct.url, "_blank", "noopener,noreferrer")
+                }
+              >
                 Open in WhatsApp
-              </a>
+              </button>
             ) : (
               <small>Message preparation only: {ct.reason}</small>
             )}

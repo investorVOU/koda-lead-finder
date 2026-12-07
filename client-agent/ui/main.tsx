@@ -1103,14 +1103,19 @@ function EmailFinder({
                       </button>
                     )}
                     {r.phone && (
-                      <a
-                        className="button"
-                        href={`https://wa.me/${r.phone.replace(/[^\d]/g, "")}?text=${encodeURIComponent(`Hello ${r.name} team, I found your business and would like to discuss a possible website or software project. Could we speak briefly?`)}`}
-                        target="_blank"
-                        rel="noreferrer"
+                      <button
+                        type="button"
+                        className="copy"
+                        onClick={() =>
+                          window.open(
+                            `https://wa.me/${r.phone.replace(/[^\d]/g, "")}?text=${encodeURIComponent(`Hello ${r.name} team, I found your business and would like to discuss a possible website or software project. Could we speak briefly?`)}`,
+                            "_blank",
+                            "noopener,noreferrer",
+                          )
+                        }
                       >
                         WhatsApp
-                      </a>
+                      </button>
                     )}
                   </td>
                   <td>
