@@ -14,7 +14,10 @@ export function OperationControls({ act }: { act: any }) {
   }, []);
   const change = (action: string) =>
     act(
-      async () => setState(await api("/operation", "POST", { action, confirmation })),
+      async () => {
+        setState(await api("/operation", "POST", { action, confirmation }));
+        setConfirmation("");
+      },
       "Operating state updated",
     );
   if (!state) return <p role="status">{error || "Loading agent status…"}</p>;
@@ -32,9 +35,9 @@ export function OperationControls({ act }: { act: any }) {
       <div className="toolbar">
         {running && <button onClick={() => change("pause")}>Pause agent</button>}
         {state.paused && !state.emergencyStop && <button onClick={() => change("resume")}>Resume agent</button>}
-        <button className="danger" onClick={() => change("emergency-stop")}>
+        {!state.emergencyStop && <button className="danger" onClick={() => change("emergency-stop")}>
           Emergency stop
-        </button>
+        </button>}
       </div>
       <details>
         <summary>Change operating mode</summary>
