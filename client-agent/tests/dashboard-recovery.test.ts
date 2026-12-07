@@ -66,3 +66,41 @@ test("dashboard remains readable when provider configuration is unavailable", as
   })).statusCode, 403);
   assert.equal((await app.inject({ method: "POST", url: "/api/logout", headers })).statusCode, 200);
 });
+
+test("workspace failures log the registered route and a safe category only", async (t) => {
+  const db = await testDb();
+  t.after(() => db.close());
+  const diagnostic = t.mock.method(console, "error", () => undefined);
+  const fixtureError = Object.assign(new Error("fixture-sensitive-detail"), { code: "42703" });
+  const fault = {
+    ...db,
+    query: async (sql: string, params?: Parameters<typeof db.query>[1]) => {
+      if (sql.includes("SELECT b.*")) throw fixtureError;
+      return db.query(sql, params);
+    },
+  };
+  const app = await buildApp(fault, testConfig, false);
+  t.after(() => app.close());
+  const login = await app.inject({
+    method: "POST",
+    url: "/api/login",
+    headers: { origin: testConfig.APP_URL },
+    payload: { password: "fixture-owner-password" },
+  });
+  assert.equal(login.statusCode, 200);
+  const cookie = login.cookies.map((c) => c.name + "=" + c.value).join("; ");
+  const response = await app.inject({
+    url: "/api/leads?search=fixture-private-query",
+    headers: { cookie },
+  });
+  assert.equal(response.statusCode, 500);
+  assert.deepEqual(response.json(), {
+    error: "Operation failed. Check configuration and agent activity.",
+  });
+  const [entry] = diagnostic.mock.calls;
+  assert.equal(entry.arguments[0], "[client-agent] workspace request failed");
+  assert.equal(entry.arguments[1].route, "/api/leads");
+  assert.equal(entry.arguments[1].kind, "missing_database_column");
+  const log = JSON.stringify(entry.arguments);
+  assert.doesNotMatch(log, /fixture-sensitive-detail|fixture-private-query/);
+});

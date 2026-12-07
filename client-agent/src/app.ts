@@ -46,7 +46,7 @@ import {businessCommunicationApi} from "./business-communication.js";
 
 const uuid = z.string().uuid();
 const dashboardReads = new Set(["/api/me", "/api/state", "/api/analytics", "/api/leads"]);
-function runtimeFailureKind(error: unknown) {
+function requestFailureKind(error: unknown) {
   if (error instanceof z.ZodError) return "invalid_settings";
   if (error instanceof SyntaxError) return "invalid_stored_config";
   if (typeof error === "object" && error !== null && "code" in error) {
@@ -58,7 +58,7 @@ function runtimeFailureKind(error: unknown) {
       case "ETIMEDOUT": return "database_connection";
     }
   }
-  return "config_load_failed";
+  return "unexpected_error";
 }
 export async function buildApp(
   db: Database,
@@ -72,7 +72,7 @@ export async function buildApp(
       return await runtimeConfig(db, base);
     } catch (error) {
       // Do not log errors verbatim: they can contain provider values or SQL data.
-      console.error("[client-agent] runtime configuration unavailable", runtimeFailureKind(error));
+      console.error("[client-agent] runtime configuration unavailable", requestFailureKind(error));
       return null;
     }
   }
@@ -159,7 +159,7 @@ export async function buildApp(
       () => done(new Error("Runtime configuration unavailable")),
     );
   });
-  app.setErrorHandler((error, _req, reply) => {
+  app.setErrorHandler((error, req, reply) => {
     if (error instanceof z.ZodError)
       return reply.code(400).send({
         error: "Validation failed",
@@ -177,6 +177,15 @@ export async function buildApp(
       });
     const err = error as { statusCode?: number; message?: string };
     const status = err.statusCode && err.statusCode < 500 ? err.statusCode : 500;
+    const route = req.routeOptions.url;
+    if (status === 500 && route && (dashboardReads.has(route) || route === "/api/login")) {
+      // Use a registered route and a fixed category; don't log the raw error,
+      // request query, headers, credentials, SQL or provider payloads.
+      console.error("[client-agent] workspace request failed", {
+        route,
+        kind: requestFailureKind(error),
+      });
+    }
     reply.code(status).send({
       error:
         status === 500 ? "Operation failed. Check configuration and agent activity." : err.message,
