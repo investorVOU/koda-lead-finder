@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import { api, setCsrf, download } from "./api";
 import "./style.css";
@@ -170,6 +170,9 @@ const recommendedPolicies = {
 
 function App() {
   const [signed, setSigned] = useState<boolean | null>(null);
+  const [navigationOpen, setNavigationOpen] = useState(false);
+  const sidebar = useRef<HTMLElement>(null);
+  const navigationToggle = useRef<HTMLButtonElement>(null);
   const [page, setPage] = useState(() => {
     const query = new URLSearchParams(location.search);
     if (query.has("gmail_setup")) return "Settings";
@@ -180,7 +183,40 @@ function App() {
     const url = new URL(location.href);
     url.searchParams.set("page", page);
     history.replaceState(null, "", url);
+    window.scrollTo({ top: 0, behavior: "auto" });
   }, [page]);
+  useEffect(() => setNavigationOpen(false), [page, signed]);
+  useEffect(() => {
+    if (!navigationOpen || !signed) return;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    sidebar.current?.querySelector<HTMLButtonElement>(".sidebar-close")?.focus();
+    const keyboard = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setNavigationOpen(false);
+      }
+      if (event.key !== "Tab") return;
+      const controls = [...(sidebar.current?.querySelectorAll<HTMLElement>("button:not(:disabled), a[href], input, select, textarea, [tabindex='0']") ?? [])]
+        .filter((element) => element.getClientRects().length);
+      const first = controls[0], last = controls[controls.length - 1];
+      if (event.shiftKey && document.activeElement === first && last) {
+        event.preventDefault(); last.focus();
+      } else if (!event.shiftKey && document.activeElement === last && first) {
+        event.preventDefault(); first.focus();
+      }
+    };
+    const desktop = window.matchMedia("(min-width: 761px)");
+    const resize = () => { if (desktop.matches) setNavigationOpen(false); };
+    desktop.addEventListener("change", resize);
+    document.addEventListener("keydown", keyboard);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      desktop.removeEventListener("change", resize);
+      document.removeEventListener("keydown", keyboard);
+      navigationToggle.current?.focus({ preventScroll: true });
+    };
+  }, [navigationOpen, signed]);
   const [state, setState] = useState<any>(null);
   const [metrics, setMetrics] = useState<any>(null);
   const [leads, setLeads] = useState<any[]>([]);
@@ -278,21 +314,31 @@ function App() {
   if (!state || !metrics) return <main className="loading">{error || "Loading workspace…"}</main>;
   return (
     <div className="shell">
-      <aside>
+      <div className="mobile-topbar">
+        <button ref={navigationToggle} type="button" aria-controls="dashboard-sidebar" aria-expanded={navigationOpen} aria-label="Open navigation" onClick={() => setNavigationOpen(true)}>
+          <span aria-hidden="true">☰</span> Menu
+        </button>
+        <strong>KodarAi <small>Client agent</small></strong>
+      </div>
+      {navigationOpen && <button type="button" className="sidebar-backdrop" tabIndex={-1} aria-label="Close navigation backdrop" onClick={() => setNavigationOpen(false)} />}
+      <aside ref={sidebar} id="dashboard-sidebar" className={navigationOpen ? "is-open" : ""} role={navigationOpen ? "dialog" : undefined} aria-modal={navigationOpen ? true : undefined} aria-label="Dashboard navigation">
+        <button type="button" className="sidebar-close" aria-label="Close navigation" onClick={() => setNavigationOpen(false)}>✕ Close menu</button>
         <div className="brand">
           <span>K</span> KodarAi
         </div>
         <div className="workspace-label">
           CLIENT ACQUISITION <Badge>Private</Badge>
         </div>
-        <nav>
+        <nav aria-label="Dashboard pages">
           {pages.map((name, i) => (
             <button
               key={name}
               className={page === name ? "active" : ""}
+              aria-current={page === name ? "page" : undefined}
               onClick={() => {
                 setPage(name);
                 setSelected(null);
+                setNavigationOpen(false);
               }}
             >
               <span aria-hidden="true">
@@ -326,7 +372,7 @@ function App() {
           </button>
         </div>
       </aside>
-      <main className="content">
+      <main className="content" inert={navigationOpen}>
         <header>
           <div>
             <p className="eyebrow">YOUR BUSINESS DEVELOPMENT WORKSPACE</p>
@@ -705,20 +751,6 @@ function App() {
           </>
         )}
       </main>
-      <div className="mobile-nav">
-        <select
-          aria-label="Navigate"
-          value={page}
-          onChange={(e) => {
-            setPage(e.target.value);
-            setSelected(null);
-          }}
-        >
-          {pages.map((p) => (
-            <option key={p}>{p}</option>
-          ))}
-        </select>
-      </div>
     </div>
   );
 }
