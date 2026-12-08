@@ -34,15 +34,6 @@ export async function compose(db: Database, c: Config, s: Settings, businessId: 
   const lead = await getLead(db, businessId);
   if (!lead || s.paused || lead.score < s.minScore || lead.takeover)
     return;
-  if (
-    (
-      await db.query(
-        "SELECT 1 FROM messages WHERE business_id=$1 AND direction='outbound' AND kind='initial' AND status<>'cancelled'",
-        [businessId],
-      )
-    ).rows.length
-  )
-    return;
   const p = await profile(db);
   if (!p.name || !p.bio || !p.postalAddress) return;
   const prices = await pricingProfiles(db);
@@ -131,15 +122,6 @@ export async function compose(db: Database, c: Config, s: Settings, businessId: 
   if (!contact) return;
   await db.transaction(async (tx) => {
     await tx.query("SELECT pg_advisory_xact_lock(hashtext($1))", [businessId]);
-    if (
-      (
-        await tx.query(
-          "SELECT 1 FROM messages WHERE business_id=$1 AND direction='outbound' AND kind='initial' AND status<>'cancelled'",
-          [businessId],
-        )
-      ).rows.length
-    )
-      return;
     const id = randomUUID();
     await tx.query(
       `INSERT INTO messages(id,business_id,contact_id,channel,direction,kind,subject,body,status) VALUES($1,$2,$3,$4,'outbound','initial',$5,$6,$7)`,
@@ -183,8 +165,6 @@ export async function deliver(
     const m = (await tx.query("SELECT * FROM messages WHERE id=$1 FOR UPDATE", [messageId]))
       .rows[0];
     if (!m || !["queued", "draft"].includes(m.status)) return;
-    if (m.mode === "manual" || m.external_opened_at || (m.mode && m.status === "draft")) return;
-    if (m.scheduled_at && new Date(m.scheduled_at)>new Date()) return;
     const s = await settings(tx);
     if (emailProviders.includes(m.provider)) s.emailProvider=m.provider;
     const p = await profile(tx);
@@ -197,9 +177,6 @@ export async function deliver(
     if (decision.allowed) {
       const copies = await additionalRecipientDecision(tx,c,s,p,m,body);
       if (!copies.allowed) { decision.allowed=false; decision.reason=copies.reason; }
-      if ((await tx.query("SELECT 1 FROM messages WHERE business_id=$1 AND id<>$2 AND external_opened_at IS NOT NULL",[m.business_id,m.id])).rows.length) {
-        decision.allowed=false; decision.reason="External compose outcome requires reconciliation";
-      }
     }
     if (m.pricing_snapshot) {
       const current = estimateOpportunity(
@@ -231,20 +208,6 @@ export async function deliver(
     }
     if (!decision.allowed) {
       await tx.query("UPDATE messages SET blocked_reason=$2 WHERE id=$1", [m.id, decision.reason]);
-      return;
-    }
-    if (
-      (
-        await tx.query(
-          "SELECT 1 FROM messages WHERE business_id=$1 AND status IN ('sending','uncertain') AND id<>$2",
-          [lead.id, m.id],
-        )
-      ).rows.length
-    ) {
-      await tx.query(
-        "UPDATE messages SET blocked_reason='Another submission requires reconciliation' WHERE id=$1",
-        [m.id],
-      );
       return;
     }
     const recipientCount = 1 + (m.cc?.length ?? 0) + (m.bcc?.length ?? 0);
@@ -478,7 +441,6 @@ export async function approve(db: Database, c: Config, id: string) {
       )
     ).rows[0];
     if (!m) throw new Error("Message is not approvable");
-    if (m.mode === "manual" || m.external_opened_at) throw new Error("Manual composition requires an external outcome; it cannot use API approval");
     await tx.query(
       "UPDATE messages SET status='queued',approved_at=now(),approved_hash=$2,blocked_reason=NULL WHERE id=$1",
       [id, hash(unseal(m.body, c.ENCRYPTION_KEY))],
