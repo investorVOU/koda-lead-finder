@@ -93,9 +93,8 @@ export const countryPolicySchema = z.object({
   basis: z.enum(["explicit_opt_in", "reviewed_business_contact"], {
     error: 'expected "explicit_opt_in" or "reviewed_business_contact"',
   }),
-  reviewNote: z.string()
-    .min(10, "expected 10–2000 characters of jurisdiction review evidence")
-    .max(2000, "expected 10–2000 characters of jurisdiction review evidence"),
+  // Retained for loading existing saved settings only; never used for sending.
+  reviewNote: z.string().max(2000).default(""),
 }).strict();
 export const recipientTimezonesSchema = z.record(
   z.string().min(2).max(100),

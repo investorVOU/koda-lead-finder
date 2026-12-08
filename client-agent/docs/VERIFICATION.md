@@ -1,12 +1,13 @@
 # Verification results
 
-## Communication upgrade — December 7, 2026
+## Communication upgrade — December 8, 2026
 
 - All seven application SQL scripts deployed to the configured Supabase PostgreSQL database. Verified required schema columns, quotation uniqueness index, private runtime policies and RLS on the new encrypted draft/template tables.
 - Before/after digests confirmed existing developer settings and encrypted integration credentials were unchanged by migration. A temporary encrypted probe was read through an independent database connection and then removed; no existing record was deleted or reset.
-- Full automated suite: 109 tests passed, including 21 communication/persistence regressions and the existing autonomous, provider, compliance, worker and Telegram tests.
+- Full automated suite: 110 tests passed, including 22 communication/persistence regressions and the existing autonomous, provider, compliance, worker and Telegram tests.
 - Lint, application/server type checking and production build passed.
-- Fixture browser checks covered profile autosave, refresh/navigation hydration, masked SMTP credentials with visible saved non-secret settings, Mail draft save/reload, mobile WhatsApp navigation, Outreach Center and absence of browser runtime errors. Dark-mode surfaces and mobile viewport overflow are explicitly checked.
+- Fixture browser checks covered profile autosave, refresh/navigation hydration, masked SMTP credentials with visible saved non-secret settings, Mail draft save/reload, automatic evidence/source prefill without opt-in, mobile WhatsApp navigation, Outreach Center and absence of browser runtime errors. Dark-mode surfaces and mobile viewport overflow are explicitly checked.
+- Sales Pipeline styling verified in desktop light/dark mode and a 390px mobile viewport: stage counts, distinct column accents, business cards, communication actions, empty states and horizontal scrolling contained within the board. Existing stage and communication actions are retained.
 - Browser fixtures and transport tests do not send real prospect messages. Provider-specific receiving, delivery/read events, sender authorization and quota still require the configured provider account and authenticated webhook/API access.
 
 Deployment and capability details: [Communication workspace](COMMUNICATION_WORKSPACE.md).

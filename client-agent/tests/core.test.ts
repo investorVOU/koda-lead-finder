@@ -17,12 +17,12 @@ import {
 import {
   seal,
   unseal,
-  hash,
   verifyPassword,
   passwordHash,
   verifyMeta,
   csvCell,
   optoutToken,
+  addressHash,
 } from "../src/security.js";
 import { eligible, contactPolicy, suppressBusiness } from "../src/compliance.js";
 import { claim, enqueue, recover, runOne } from "../src/queue.js";
@@ -65,27 +65,14 @@ async function readyFixture() {
   s.mode = "autonomous";
   s.activated = true;
   s.paused = false;
-  s.businessHours = { start: 0, end: 24, weekdays: [0, 1, 2, 3, 4, 5, 6] };
-  s.senderVerified = true;
-  s.monitoredMailbox = true;
-  s.countryPolicies = {
-    "United States": {
-      enabled: true,
-      basis: "explicit_opt_in",
-      reviewNote: "FIXTURE: documented test consent",
-    },
-  };
   await db.query("UPDATE settings SET value=$1", [JSON.stringify(s)]);
   await db.query("UPDATE profile SET value=$1", [JSON.stringify(fixtureProfile)]);
-  await db.query(
-    "INSERT INTO consent(contact_id,basis,evidence,evidence_url) VALUES($1,'explicit_opt_in','FIXTURE: explicit opt-in evidence','https://fixture-business.example/consent')",
-    [contact.id],
-  );
   const c = {
     ...testConfig,
     OUTBOUND_ENABLED: "true" as const,
     DRY_RUN: "false" as const,
     integrations: {
+      RESEND_API_KEY: "fixture-resend-key",
       EMAIL_FROM: "Fixture Developer <dev@fixture.example>",
       EMAIL_REPLY_TO: "dev@fixture.example",
     },
@@ -253,60 +240,29 @@ test("atomic daily budget caps", async () => {
   assert.equal(await reserve(db, "api", 1, 2), true);
   assert.equal(await reserve(db, "api", 1, 2), false);
 });
-test("public contact and valid MX never imply consent or Resend eligibility", async () => {
-  const { lead, contact } = await contactFixture();
-  const s = structuredClone(defaults);
-  let decision = await contactPolicy(db, testConfig, s, lead, contact);
-  assert.equal(decision.allowed, false);
-  s.countryPolicies = {
-    "United States": {
-      enabled: true,
-      basis: "reviewed_business_contact",
-      reviewNote: "Fixture policy reviewed for testing",
-    },
-  };
-  await db.query(
-    "INSERT INTO consent(contact_id,basis,evidence,evidence_url) VALUES($1,'reviewed_business_contact','Fixture reviewed public business evidence','https://fixture.example')",
-    [contact.id],
-  );
-  decision = await contactPolicy(db, testConfig, s, lead, contact);
-  assert.equal(decision.allowed, false);
-  assert.match(decision.reason, /resend/);
+test("validated contacts do not require consent records or jurisdiction evidence", async () => {
+  const {lead,contact}=await contactFixture();
+  const s=structuredClone(defaults);
+  assert.equal((await contactPolicy(db,testConfig,s,{...lead,country:null,timezone:null},contact)).allowed,true);
+  assert.equal((await db.query("SELECT count(*)::int n FROM consent")).rows[0].n,0);
 });
-test("global pause, environment activation, exact approval and suppression are enforced at send time", async () => {
-  const { lead, contact, s, c } = await readyFixture();
-  const m = { id: randomUUID(), kind: "initial" };
-  assert.equal(
-    (await eligible(db, testConfig, s, fixtureProfile, lead, contact, m, "body")).allowed,
-    false,
-  );
-  assert.equal(
-    (await eligible(db, c, { ...s, paused: true }, fixtureProfile, lead, contact, m, "body"))
-      .allowed,
-    false,
-  );
-  assert.equal(
-    (await eligible(db, c, { ...s, mode: "approval" }, fixtureProfile, lead, contact, m, "body"))
-      .allowed,
-    false,
-  );
-  assert.equal(
-    (
-      await eligible(
-        db,
-        c,
-        { ...s, mode: "approval" },
-        fixtureProfile,
-        lead,
-        contact,
-        { ...m, approved_at: new Date(), approved_hash: hash("body") },
-        "body",
-      )
-    ).allowed,
-    true,
-  );
-  await suppressBusiness(db, c, lead.id, "Fixture opt-out");
-  assert.equal((await eligible(db, c, s, fixtureProfile, lead, contact, m, "body")).allowed, false);
+test("sending checks live state, pause, suppression, recipient and configured provider only", async () => {
+  const {lead,contact,s,c}=await readyFixture();
+  const m={id:randomUUID(),kind:"initial"};
+  const decision=(config:typeof testConfig=c,state=s,business=lead,recipient=contact)=>eligible(db,config,state,fixtureProfile,business,recipient,m,"body");
+  assert.equal((await decision(testConfig)).allowed,false);
+  assert.equal((await decision(c,{...s,paused:true})).allowed,false);
+  assert.equal((await decision(c,{...s,operation:{...s.operation,emergencyStop:true}})).allowed,false);
+  assert.equal((await decision({...c,integrations:{EMAIL_FROM:"dev@fixture.example",EMAIL_REPLY_TO:"dev@fixture.example"}})).allowed,false);
+  assert.equal((await decision(c,s,lead,{...contact,address:"invalid-email"})).allowed,false);
+  assert.equal((await decision(c,s,lead,{...contact,validation:{syntax:true,domainValid:true,mxStatus:"null_mx"}})).allowed,false);
+  // No timezone, country policy, owner attestations, approval hash or postal profile required.
+  assert.equal((await eligible(db,c,{...s,mode:"approval"},{...fixtureProfile,name:"",postalAddress:""},{...lead,country:null,timezone:null,contacted_channel:"whatsapp"},contact,m,"body",new Date("2026-12-06T02:00:00Z"))).allowed,true);
+  await db.query("INSERT INTO suppressions(address_hash,reason) VALUES($1,'Sender opt-out')",[addressHash("dev@fixture.example",c.ENCRYPTION_KEY)]);
+  assert.match((await decision()).reason,/Sender suppressed/);
+  await db.query("DELETE FROM suppressions");
+  await suppressBusiness(db,c,lead.id,"Fixture opt-out");
+  assert.equal((await decision()).allowed,false);
 });
 test("autonomous send uses a fixture transport, enforces limit and schedules exactly two follow-ups", async () => {
   const { lead, contact, c, s } = await readyFixture();
@@ -335,6 +291,23 @@ test("autonomous send uses a fixture transport, enforces limit and schedules exa
       (new Date(followups[0].due_at).getTime() - Date.now()) / 86400000 - s.followupDays[0],
     ) < 0.01,
   );
+});
+test("daily sending limits still block a second business without consent gates", async () => {
+  const {lead,contact,c,s}=await readyFixture();
+  s.dailyOutreach=1;
+  await db.query("UPDATE settings SET value=$1",[JSON.stringify(s)]);
+  const another=await ingest(db,{...fixtureLead,name:"Second fixture business",website:"https://second-fixture.example",contacts:[{...fixtureLead.contacts[0],address:"info@second-fixture.example"}]});
+  const second=await getLead(db,another.id!);
+  await db.query("UPDATE contacts SET validation=$2,validated_at=now() WHERE id=$1",[second.contacts[0].id,JSON.stringify({syntax:true,domainValid:true,mxStatus:"mx_present"})]);
+  const firstId=await queuedMessage(lead,contact),secondId=await queuedMessage(second,second.contacts[0]);
+  let calls=0;
+  const senders={email:async()=>{calls++;return {id:"fixture-limit-accepted"};},whatsapp:async()=>{throw new Error("Wrong channel");}};
+  await deliver(db,c,firstId,senders);
+  await deliver(db,c,secondId,senders);
+  assert.equal(calls,1);
+  const remaining=(await db.query("SELECT status,blocked_reason FROM messages WHERE id=$1",[secondId])).rows[0];
+  assert.equal(remaining.status,"queued");
+  assert.equal(remaining.blocked_reason,"Daily sending limit reached");
 });
 test("ambiguous provider failures never auto-resend", async () => {
   const { lead, contact, c } = await readyFixture();
@@ -380,35 +353,16 @@ test("a reply cancels follow-ups immediately and repeated webhooks are idempoten
   assert.equal((await db.query("SELECT status FROM followups")).rows[0].status, "cancelled");
   assert.equal((await db.query("SELECT stage FROM businesses")).rows[0].stage, "Suppressed");
 });
-test("WhatsApp requires opt-in and an approved template outside the service window", async () => {
-  const { lead, s, c } = await readyFixture();
-  const contact = (
-    await db.query(
-      "INSERT INTO contacts(business_id,channel,address,source_url,public_business) VALUES($1,'whatsapp','+12345678901','https://fixture.example',true) RETURNING *",
-      [lead.id],
-    )
-  ).rows[0];
-  await db.query(
-    "INSERT INTO consent(contact_id,basis,evidence,evidence_url) VALUES($1,'explicit_opt_in','Fixture WhatsApp opt-in evidence','https://fixture.example')",
-    [contact.id],
-  );
-  const m = { id: randomUUID(), kind: "initial" };
-  assert.equal((await eligible(db, c, s, fixtureProfile, lead, contact, m, "body")).allowed, false);
-  assert.equal(
-    (
-      await eligible(
-        db,
-        c,
-        s,
-        fixtureProfile,
-        lead,
-        contact,
-        { ...m, template: { approved: true, name: "fixture", language: "en" } },
-        "body",
-      )
-    ).allowed,
-    true,
-  );
+test("WhatsApp sending does not require opt-in or an open conversation window", async () => {
+  const {lead,s,c}=await readyFixture();
+  const config={...c,integrations:{...c.integrations,WHATSAPP_ACCESS_TOKEN:"fixture-token",WHATSAPP_PHONE_NUMBER_ID:"fixture-id",META_APP_SECRET:"fixture-secret",WHATSAPP_VERIFY_TOKEN:"fixture-verify"}};
+  const contact=(await db.query("INSERT INTO contacts(business_id,channel,address,source_url) VALUES($1,'whatsapp','+14155552671','https://fixture.example') RETURNING *",[lead.id])).rows[0];
+  const m={id:randomUUID(),kind:"initial"};
+  assert.equal((await eligible(db,config,s,fixtureProfile,lead,contact,m,"body")).allowed,true);
+  assert.equal((await eligible(db,config,s,fixtureProfile,lead,{...contact,last_inbound_at:new Date(0)},{...m,media:{type:"image",id:"fixture-media"}},"body")).allowed,true);
+  assert.equal((await eligible(db,config,s,fixtureProfile,lead,{...contact,address:"+123"},m,"body")).allowed,false);
+  await suppressBusiness(db,config,lead.id,"WhatsApp opt-out");
+  assert.equal((await eligible(db,config,s,fixtureProfile,lead,contact,m,"body")).allowed,false);
 });
 test("durable queue deduplicates, claims, recovers expired leases and preserves 429 deferrals", async () => {
   await enqueue(db, "fixture", {}, "unique");

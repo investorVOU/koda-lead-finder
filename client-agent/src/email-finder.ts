@@ -329,22 +329,17 @@ export async function contactRows(db: Db, c: Config, filter: unknown) {
     )
   ).rows;
   const checked = rows.filter((r) => ["email", "whatsapp"].includes(r.channel));
-  const [suppressed, consents] = await Promise.all([
-    db.query("SELECT address_hash FROM suppressions WHERE address_hash=ANY($1::text[])", [checked.map((r) => addressHash(r.address, c.ENCRYPTION_KEY))]),
-    db.query("SELECT DISTINCT ON(contact_id) * FROM consent WHERE contact_id=ANY($1::uuid[]) ORDER BY contact_id,recorded_at DESC,id DESC", [checked.map((r) => r.id)]),
-  ]);
+  const suppressed = await db.query("SELECT address_hash FROM suppressions WHERE address_hash=ANY($1::text[])", [checked.map((r) => addressHash(r.address, c.ENCRYPTION_KEY))]);
   const suppressionSet = new Set(suppressed.rows.map((r) => r.address_hash));
-  const consentMap = new Map(consents.rows.map((r) => [r.contact_id, r]));
   const output = [];
   for (const r of rows) {
-    const decision = ["email", "whatsapp"].includes(r.channel) ? await contactPolicy(db, c, s, { ...r, id: r.business_id }, r, { suppressed: suppressionSet.has(addressHash(r.address, c.ENCRYPTION_KEY)), consent: consentMap.get(r.id) }) : { allowed: false, reason: "Research contact; automatic communication is not supported for this channel" };
+    const decision = ["email", "whatsapp"].includes(r.channel) ? await contactPolicy(db, c, s, { ...r, id: r.business_id }, r, { suppressed: suppressionSet.has(addressHash(r.address, c.ENCRYPTION_KEY)) }) : { allowed: false, reason: "Research contact; automatic communication is not supported for this channel" };
     if (f.scope === "eligible" && !decision.allowed) continue;
     output.push({
       ...r,
       eligibility: decision.allowed ? "eligible" : "research_only",
       eligibilityReason: decision.reason,
       mailboxVerified: false,
-      consentIsSeparate: true,
     });
   }
   return output;
@@ -393,7 +388,7 @@ export async function exportContacts(rows: any[], format: "csv" | "xlsx" | "txt"
           {
             exportedAt: new Date().toISOString(),
             notes:
-              "DNS/MX checks do not verify mailbox existence or consent. Eligibility is a policy assessment; sending additionally requires activation and operational checks.",
+              "DNS/MX checks do not verify mailbox existence. Sending requires live activation, provider configuration, suppression checks and available daily capacity.",
             contacts: data,
           },
           null,

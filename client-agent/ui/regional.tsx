@@ -622,7 +622,7 @@ export function ProspectPricing({ lead, state, act }: { lead: any; state: any; a
 }
 export function RegionalMetrics({ metrics }: { metrics: any }) {
   return (
-    <section className="panel">
+    <section className="panel regional-financials">
       <h3>Regional financials · currencies kept separate</h3>
       {metrics.regionalPipeline?.length ? (
         <div className="table-wrap">

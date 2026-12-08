@@ -12,7 +12,7 @@ import {saveIntegration,integrationList} from "../src/integrations.js";
 import {discoverSignals,storeSignals} from "../src/evidence.js";
 import {deliver,dueFollowups} from "../src/outreach.js";
 import {receive,processEvent,gmailText} from "../src/inbox.js";
-import {seal,unseal} from "../src/security.js";
+import {addressHash,seal,unseal} from "../src/security.js";
 let db:Database;
 before(async()=>{db=await testDb();});
 after(async()=>{await db.close();});
@@ -24,7 +24,6 @@ async function ready(channel="email"){
  await db.query("UPDATE contacts SET validation=$2,validated_at=now(),last_inbound_at=now() WHERE id=$1",[ct.id,JSON.stringify({syntax:true,domainValid:true,mxStatus:"mx_present"})]);
  const s=await settings(db);s.mode="research";s.paused=false;s.activated=true;s.senderVerified=true;s.monitoredMailbox=true;s.businessHours={start:0,end:24,weekdays:[0,1,2,3,4,5,6]};s.countryPolicies={"United States":{enabled:true,basis:"explicit_opt_in",reviewNote:"Fixture jurisdiction reviewed by owner"}};
  await db.query("UPDATE settings SET value=$1",[JSON.stringify(s)]);await db.query("UPDATE profile SET value=$1",[JSON.stringify(fixtureProfile)]);
- await db.query("INSERT INTO consent(contact_id,basis,evidence,evidence_url) VALUES($1,'explicit_opt_in','Fixture recipient requested a software discussion','https://fixture.example/consent')",[ct.id]);
  return {lead:lead!,ct,input:{id:randomUUID(),businessId:lead!.id,contactId:ct.id,channel,provider:"gmail",mode:"review",subject:"Fixture research discussion",body:"Fixture evidence-based message. Reply to opt out.",revision:0}};
 }
 async function session(config=c){const app=await buildApp(db,config,false);const login=await app.inject({method:"POST",url:"/api/login",headers:{origin:config.APP_URL},payload:{password:"fixture-owner-password"}});assert.equal(login.statusCode,200);return {app,headers:{cookie:login.cookies.map(x=>`${x.name}=${x.value}`).join("; "),origin:config.APP_URL,"x-csrf-token":login.json().csrf}};}
@@ -83,11 +82,10 @@ test("stale draft updates fail rather than overwriting a newer saved message",as
 test("editing a saved reply draft preserves its provider thread and reply identifiers",async()=>{
  const {input,ct}=await ready();const incoming=await receive(db,c,{provider:"gmail",id:"thread-fixture",channel:"email",from:ct.address,text:"Please tell me more",subject:"Project",threadId:"thread-123",messageId:"<incoming@fixture.example>"});const reply={...input,replyToId:incoming!,subject:"Re: Project"};await saveMessage(db,c,reply);await saveMessage(db,c,{...input,subject:"Re: Project",body:"Edited reply after refresh",revision:0});const m=(await db.query("SELECT * FROM messages WHERE id=$1",[input.id])).rows[0];assert.equal(m.thread_id,"thread-123");assert.equal(m.in_reply_to,"<incoming@fixture.example>");assert.equal(m.kind,`reply:${incoming}`);
 });
-test("manual compose enforces evidence, appends opt-out, reserves duplicates and never claims delivery",async()=>{
+test("manual compose needs no consent records, appends opt-out and prevents duplicate delivery",async()=>{
  const {ct,input}=await ready();await saveMessage(db,c,{...input,mode:"manual"});const {app,headers}=await session();
- await db.query("DELETE FROM consent WHERE contact_id=$1",[ct.id]);let result=await app.inject({method:"POST",url:`/api/communication/messages/${input.id}/open`,headers,payload:{target:"gmail"}});assert.equal(result.statusCode,409);
- await db.query("INSERT INTO consent(contact_id,basis,evidence,evidence_url) VALUES($1,'explicit_opt_in','Fixture actual recipient permission','https://fixture.example/request')",[ct.id]);
- result=await app.inject({method:"POST",url:`/api/communication/messages/${input.id}/open`,headers,payload:{target:"gmail"}});assert.equal(result.statusCode,200,result.body);const url=new URL(result.json().url);assert.equal(url.searchParams.get("to"),ct.address);assert.ok(url.searchParams.get("body")!.includes("No further contact:"));
+ await db.query("DELETE FROM consent WHERE contact_id=$1",[ct.id]);
+ const result=await app.inject({method:"POST",url:`/api/communication/messages/${input.id}/open`,headers,payload:{target:"gmail"}});assert.equal(result.statusCode,200,result.body);const url=new URL(result.json().url);assert.equal(url.searchParams.get("to"),ct.address);assert.ok(url.searchParams.get("body")!.includes("No further contact:"));
  const row=(await db.query("SELECT * FROM messages WHERE id=$1",[input.id])).rows[0];assert.equal(row.status,"draft");assert.ok(row.external_opened_at);assert.equal(row.sent_at,null);
  assert.equal((await app.inject({method:"POST",url:`/api/communication/messages/${input.id}/open`,headers,payload:{target:"default"}})).statusCode,409);
  await saveMessage(db,c,{...input,id:randomUUID(),mode:"manual"});const second=(await db.query("SELECT * FROM messages WHERE id<>$1",[input.id])).rows[0];assert.equal((await messageDecision(db,await runtimeConfig(db,c,"gmail"),second,true)).allowed,false);
@@ -101,8 +99,25 @@ test("review sending is independent of agent mode and pins provider identity acr
  await deliver(db,c,input.id,{email:async(config,s,envelope)=>{calls++;assert.equal(s.emailProvider,"gmail");assert.equal(config.integrations.EMAIL_FROM,"gmail@fixture.example");assert.equal(envelope.subject,input.subject);return {id:"fixture-provider-acceptance"};},whatsapp:async()=>{throw new Error("Wrong channel");}});
  await deliver(db,c,input.id,{email:async()=>{throw new Error("Must not resend");},whatsapp:async()=>{throw new Error("Wrong channel");}});assert.equal(calls,1);assert.equal((await db.query("SELECT status FROM messages WHERE id=$1",[input.id])).rows[0].status,"sent");await app.close();
 });
-test("CC and BCC require their own reviewed contact evidence",async()=>{
- const {input}=await ready();await saveMessage(db,c,{...input,cc:["unknown@fixture.example"]});const m=(await db.query("SELECT * FROM messages WHERE id=$1",[input.id])).rows[0];const decision=await messageDecision(db,await runtimeConfig(db,c,"gmail"),m);assert.equal(decision.allowed,false);assert.match(decision.reason,/CC\/BCC/);
+test("CC and BCC require validation and suppression checks, without consent evidence",async()=>{
+ const {input,lead}=await ready();
+ await db.query("DELETE FROM consent");
+ await db.query("INSERT INTO contacts(business_id,channel,address,source_url,validation,validated_at) VALUES($1,'email','cc@fixture.example','https://fixture.example',$2,now())",[lead.id,JSON.stringify({syntax:true,domainValid:true,mxStatus:"mx_present"})]);
+ await saveMessage(db,c,{...input,cc:["cc@fixture.example"]});
+ const m=(await db.query("SELECT * FROM messages WHERE id=$1",[input.id])).rows[0];
+ const config=await runtimeConfig(db,c,"gmail");
+ assert.equal((await messageDecision(db,config,m)).allowed,true);
+ await db.query("INSERT INTO suppressions(address_hash,reason) VALUES($1,'CC opt-out')",[addressHash("cc@fixture.example",c.ENCRYPTION_KEY)]);
+ const decision=await messageDecision(db,config,m);assert.equal(decision.allowed,false);assert.match(decision.reason,/CC\/BCC:.*suppressed/);
+});
+test("new CC recipients are recorded and queued for DNS validation without an evidence requirement",async()=>{
+ const {input}=await ready();
+ await saveMessage(db,c,{...input,cc:["new-cc@fixture.example"]});
+ const ct=(await db.query("SELECT * FROM contacts WHERE address='new-cc@fixture.example'")).rows[0];
+ assert.ok(ct);assert.equal(ct.public_business,false);
+ assert.ok((await db.query("SELECT 1 FROM jobs WHERE kind='validate-email' AND payload->>'contactId'=$1",[ct.id])).rows.length);
+ const m=(await db.query("SELECT * FROM messages WHERE id=$1",[input.id])).rows[0];
+ assert.match((await messageDecision(db,await runtimeConfig(db,c,"gmail"),m)).reason,/CC\/BCC:.*MX records/);
 });
 test("scheduled messages remain queued until due and folders support read and archive",async()=>{
  const {input,ct}=await ready();await saveMessage(db,c,input);const {app,headers}=await session();const at=new Date(Date.now()+86400000).toISOString();assert.equal((await app.inject({method:"POST",url:`/api/communication/messages/${input.id}/send`,headers,payload:{scheduledAt:at}})).statusCode,200);
@@ -139,11 +154,14 @@ test("reviewed messages keep follow-ups in review even if the agent switches to 
  const {input,ct,lead}=await ready();await saveMessage(db,c,input);await db.query("UPDATE messages SET status='sent' WHERE id=$1",[input.id]);await db.query("INSERT INTO followups(business_id,contact_id,initial_id,step,due_at) VALUES($1,$2,$3,1,now())",[lead.id,ct.id,input.id]);
  const s=await settings(db);s.mode="autonomous";await dueFollowups(db,c,s);const followup=(await db.query("SELECT * FROM messages WHERE kind='followup'")).rows[0];assert.equal(followup.status,"draft");assert.equal(followup.mode,"review");assert.equal(followup.provider,"gmail");
 });
-test("old WhatsApp synchronization cannot create a fresh API conversation window",async()=>{
+test("old WhatsApp replies retain their timestamp without blocking configured API sending",async()=>{
  const {input,ct}=await ready("whatsapp");await db.query("UPDATE contacts SET last_inbound_at=NULL WHERE id=$1",[ct.id]);await receive(db,c,{provider:"whatsapp",id:"old-whatsapp-reply",channel:"whatsapp",from:ct.address,text:"Thanks",receivedAt:new Date(Date.now()-48*3600000).toISOString()});await saveMessage(db,c,{...input,mode:"review"});
- const m=(await db.query("SELECT * FROM messages WHERE id=$1",[input.id])).rows[0];const decision=await messageDecision(db,c,m);assert.equal(decision.allowed,false);assert.match(decision.reason,/conversation window/);
+ const stored=(await db.query("SELECT last_inbound_at FROM contacts WHERE id=$1",[ct.id])).rows[0];assert.ok(new Date(stored.last_inbound_at).getTime()<Date.now()-47*3600000);
+ const m=(await db.query("SELECT * FROM messages WHERE id=$1",[input.id])).rows[0];
+ const configured={...c,integrations:{...c.integrations,WHATSAPP_ACCESS_TOKEN:"fixture",WHATSAPP_PHONE_NUMBER_ID:"fixture",META_APP_SECRET:"fixture",WHATSAPP_VERIFY_TOKEN:"fixture"}};
+ assert.equal((await messageDecision(db,configured,m)).allowed,true);
 });
-test("WhatsApp manual works without Meta credentials and API window enforcement stays separate",async()=>{
+test("WhatsApp manual works without Meta credentials and does not claim a send",async()=>{
  const {input}=await ready("whatsapp");const manual={...input,mode:"manual"};await saveMessage(db,testConfig,manual);const {app,headers}=await session(testConfig as typeof c);const r=await app.inject({method:"POST",url:`/api/communication/messages/${input.id}/open`,headers,payload:{target:"whatsapp"}});assert.equal(r.statusCode,200,r.body);assert.match(r.json().url,/^https:\/\/wa\.me\/2348012345678\?text=/);assert.equal((await db.query("SELECT outcome FROM manual_communications")).rows[0].outcome,"opened");await app.close();
 });
 test("delivery webhook status does not regress when older statuses arrive later",async()=>{

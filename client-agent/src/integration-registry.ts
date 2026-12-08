@@ -24,10 +24,9 @@ const field = (
   value?: string,
 ): IntegrationField => ({ key, label, secret, required, default: value });
 const sender = (provider: string) => [
-  field(`${provider}_FROM`, "From (this provider's authorized sender)", false, true),
-  field(`${provider}_REPLY_TO`, "Reply-To (this provider's monitored mailbox)", false, true),
-  { ...field(`${provider}_SENDER_VERIFIED`, "I verified this provider authorizes this From address"), options: ["true", "false"] },
-  { ...field(`${provider}_REPLY_MONITOR`, "Reply monitoring (manual means I monitor this mailbox myself)"), options: ["manual", "gmail", ...(provider === "RESEND" ? ["resend"] : []), ...(["SMTP", "BREVO"].includes(provider) ? ["gateway"] : [])] },
+  field(`${provider}_FROM`, "From (this provider's sender)", false, true),
+  field(`${provider}_REPLY_TO`, "Reply-To (this provider's reply address)", false, true),
+  { ...field(`${provider}_REPLY_MONITOR`, "Incoming reply source"), options: ["manual", "gmail", ...(provider === "RESEND" ? ["resend"] : []), ...(["SMTP", "BREVO"].includes(provider) ? ["gateway"] : [])] },
 ];
 const gateway = (provider: string) => field(`${provider}_INBOUND_WEBHOOK_SECRET`, "External gateway signing secret", true);
 export const integrationRegistry: IntegrationDefinition[] = [
@@ -65,9 +64,9 @@ export const integrationRegistry: IntegrationDefinition[] = [
       "Native Receiving API requires a receiving domain/MX and email.received webhook. Sending-domain verification alone does not enable replies.",
     steps: [
       "Verify your sending domain with the DNS records shown by Resend (SPF/DKIM; configure DMARC).",
-      "Create an API key. A full-access key allows the read-only domain test; send-only keys cannot verify domain status.",
+      "Create an API key. Use the connection test and owner test email to check API access and sending.",
       "Add the callback URL as a webhook for delivery, bounce, complaint and received events; paste its signing secret.",
-      "Configure a receiving domain and MX, or monitor Reply-To in connected Gmail. Resend prohibits unsolicited email; consent evidence remains required.",
+      "Configure a receiving domain and MX, or connect the Reply-To mailbox in Gmail to process incoming replies.",
     ],
     links: [
       { label: "Keys & domains", url: "https://resend.com/api-keys" },
@@ -137,7 +136,6 @@ export const integrationRegistry: IntegrationDefinition[] = [
       "Requires an external adapter for signed normalized delivery events and incoming messages. Native inbound is not configured by this agent.",
     steps: [
       "Create an API key and authenticate a sending domain in Brevo.",
-      "Use only permission-based contacts permitted by Brevo.",
       "Configure a gateway/adapter using the Operations contract for bounce/complaint events and replies. Do not point raw Brevo payloads at the normalized endpoint.",
     ],
     links: [
@@ -157,7 +155,7 @@ export const integrationRegistry: IntegrationDefinition[] = [
       field("META_APP_SECRET", "Meta app secret", true, true),
       field("META_GRAPH_VERSION", "Graph API version", false, true, "v23.0"),
       field("WHATSAPP_BUSINESS_ACCOUNT_ID", "Business account ID (templates)"),
-      field("WHATSAPP_TEST_RECIPIENT", "Your authorized opted-in test phone (+country code)"),
+      field("WHATSAPP_TEST_RECIPIENT", "Your test phone (+country code)"),
     ],
     webhook: "whatsapp",
     inbound:
@@ -166,8 +164,8 @@ export const integrationRegistry: IntegrationDefinition[] = [
       "Free manual WhatsApp tools work without enabling this integration.",
       "Create a Meta developer business app, add WhatsApp, and obtain a phone number ID and permanent system-user token.",
       "Save credentials, generate a verification token, copy it once into Meta, and subscribe to messages at the callback URL.",
-      "Select an approved template for business-initiated conversations outside the 24-hour inbound window. Record opt-in evidence.",
-      "Test only your own opted-in authorized recipient. Cloud API delivery may incur Meta fees.",
+      "Optionally select a template from your Meta account. Meta enforces its own API delivery requirements.",
+      "Test with your own recipient. Cloud API delivery may incur Meta fees.",
     ],
     links: [
       { label: "Meta console", url: "https://developers.facebook.com/apps/" },

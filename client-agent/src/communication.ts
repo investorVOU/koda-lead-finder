@@ -61,6 +61,15 @@ export async function saveMessage(db: Database,c: Config,raw: unknown) {
     const kind = replyToId ? `reply:${replyToId}` : input.forwardId ? "forward" : row?.kind ?? "initial";
     const cc=[...new Set(input.cc.map(address=>address.toLowerCase()))].filter(address=>address!==contact.address);
     const bcc=[...new Set(input.bcc.map(address=>address.toLowerCase()))].filter(address=>address!==contact.address&&!cc.includes(address));
+    // Record additional recipients so incoming replies/opt-outs can be matched.
+    // Owner-entered addresses are validated automatically, without evidence forms.
+    for (const address of [...cc,...bcc]) {
+      const existing=(await tx.query("SELECT id FROM contacts WHERE channel='email' AND address=$1",[address])).rows[0];
+      if (!existing) {
+        const extra=(await tx.query("INSERT INTO contacts(business_id,channel,address,source_url,public_business) VALUES($1,'email',$2,$3,false) ON CONFLICT(channel,address) DO UPDATE SET address=EXCLUDED.address RETURNING id",[input.businessId,address,`${c.APP_URL}/?page=Mail`])).rows[0];
+        await enqueue(tx,"validate-email",{contactId:extra.id},`validate:${extra.id}`);
+      }
+    }
     const values = [input.id,input.businessId,contact.id,input.channel,input.subject,seal(input.body,c.ENCRYPTION_KEY),input.channel === "email" ? input.provider : "whatsapp",input.mode,JSON.stringify(cc),JSON.stringify(bcc),seal(JSON.stringify(input.attachments),c.ENCRYPTION_KEY),replyToId ? parent.rfc_message_id : row?.in_reply_to ?? null,replyToId ? parent.thread_id : row?.thread_id ?? null,JSON.stringify(input.template)];
     const saved = row ? await tx.query(`UPDATE messages SET business_id=$2,contact_id=$3,channel=$4,subject=$5,body=$6,provider=$7,mode=$8,cc=$9,bcc=$10,encrypted_attachments=$11,in_reply_to=$12,thread_id=$13,template=$14,revision=revision+1,approved_at=NULL,approved_hash=NULL,blocked_reason=NULL WHERE id=$1 RETURNING *`,values)
       : await tx.query(`INSERT INTO messages(id,business_id,contact_id,channel,subject,body,provider,mode,cc,bcc,encrypted_attachments,in_reply_to,thread_id,template,direction,kind) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,'outbound',$15) RETURNING *`,[...values,kind]);
@@ -70,7 +79,7 @@ export async function saveMessage(db: Database,c: Config,raw: unknown) {
 export async function additionalRecipientDecision(db: Db,c: Config,s: Awaited<ReturnType<typeof settings>>,p: Awaited<ReturnType<typeof profile>>,m: any,body: string,manual=false,now=new Date()) {
   for (const address of [...(m.cc ?? []),...(m.bcc ?? [])]) {
     const ct = (await db.query("SELECT * FROM contacts WHERE channel='email' AND address=$1",[address.toLowerCase()])).rows[0];
-    if (!ct) return {allowed:false,reason:`CC/BCC recipient ${address} has no reviewed contact record`};
+    if (!ct) return {allowed:false,reason:"CC/BCC recipient DNS validation is required; save the message to queue validation"};
     const lead = (await db.query("SELECT * FROM businesses WHERE id=$1",[ct.business_id])).rows[0];
     const decision = manual ? await contactPolicy(db,c,s,lead,ct) : await eligible(db,c,s,p,lead,ct,m,body,now);
     if (!decision.allowed) return {allowed:false,reason:`CC/BCC: ${decision.reason}`};
@@ -90,11 +99,8 @@ export async function messageDecision(db: Db,c: Config,m: any,manual=false,now=n
   if (m.channel === "email" && !m.subject.trim()) return {allowed:false,reason:"Add an email subject"};
   if (m.external_opened_at) return {allowed:false,reason:"External compose already opened; reconcile its outcome before further contact"};
   const body = unseal(m.body,c.ENCRYPTION_KEY);
-  const decision = manual ? await contactPolicy(db,c,s,lead,ct) : await eligible(db,c,s,p,lead,ct,{...m,approved_at:new Date(),approved_hash:hash(body)},body,now);
+  const decision = manual ? await contactPolicy(db,c,s,lead,ct) : await eligible(db,c,s,p,lead,ct,m,body,now);
   if (!decision.allowed) return decision;
-  if (manual) {
-    if (!p.name || !p.businessName || !p.postalAddress) return {allowed:false,reason:"Complete sender identity and postal address"};
-  }
   if ((await db.query("SELECT 1 FROM messages WHERE business_id=$1 AND id<>$2 AND direction='outbound' AND (status IN ('sending','uncertain') OR (kind='initial' AND status='sent' AND $3='initial') OR external_opened_at IS NOT NULL) LIMIT 1",[m.business_id,m.id,m.kind])).rows.length) return {allowed:false,reason:"Previous outreach or external composition requires review; duplicate contact prevented"};
   if(manual && m.kind==="initial" && (await db.query("SELECT 1 FROM messages WHERE id<>$1 AND direction='outbound' AND kind='initial' AND (contact_id=$2 OR cc ? $3 OR bcc ? $3) AND (status IN ('sent','sending','uncertain') OR external_opened_at IS NOT NULL)",[m.id,contact.id,contact.address])).rows.length) return {allowed:false,reason:"Recipient already contacted; duplicate prevented"};
   if (!manual && !providerStatus(c,s)[m.channel === "email" ? s.emailProvider : "whatsapp"]) return {allowed:false,reason:"Selected provider is not configured"};

@@ -53,7 +53,6 @@ export async function saveIntegration(db: Db, base: Config, id: string, input: u
       const value = candidate[`${id.toUpperCase()}_${suffix}`];
       if (value) { try { mailbox(value, suffix === "FROM"); } catch { throw Object.assign(new SenderIdentityError("Use a single valid From mailbox and a bare Reply-To email; multiple addresses and header injection are rejected."),{statusCode:400}); } }
     }
-    if (candidate[`${id.toUpperCase()}_SENDER_VERIFIED`] && !["true", "false"].includes(candidate[`${id.toUpperCase()}_SENDER_VERIFIED`])) throw new Error("Sender verification must be true or false");
     const monitor = candidate[`${id.toUpperCase()}_REPLY_MONITOR`];
     if (monitor && !["manual", "gmail", ...(id === "resend" ? ["resend"] : []), ...(["smtp", "brevo"].includes(id) ? ["gateway"] : [])].includes(monitor)) throw new Error("Invalid reply monitoring mode");
   }

@@ -392,7 +392,7 @@ export async function discoverContacts(db: Database, c: Config, s: Settings, bus
     total ? "done" : pages ? "no_contacts" : "blocked",
     [
       total
-        ? "Public contact extraction complete; DNS validation is separate from mailbox existence and consent"
+        ? "Public contact extraction complete; DNS validation does not establish mailbox existence"
         : "No public business contacts found",
       ...new Set(errors),
     ].join("; "),

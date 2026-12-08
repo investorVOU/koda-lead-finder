@@ -50,7 +50,7 @@ export function Contacts({ openBusiness }: { openBusiness: (id: string,tab?:stri
         <p role="status">{loading ? "Loading public contacts…" : `${rows.length} contacts match your filters. Updates refresh automatically.`}</p>
         <p>
           Actual extracted contacts with exact source pages. Public listing and DNS/MX records do
-          not establish consent or mailbox existence.
+          not establish mailbox existence.
         </p>
         {notice && <p role="status">{notice}</p>}
         {error && <p role="alert">{error}</p>}
@@ -221,7 +221,7 @@ export function BusinessContacts({ lead,openCommunication }: { lead: any;openCom
             {ct.channel === "email" && (
               <button
                 className="email-button"
-                title="Queues email preparation, then applies consent, activation, provider, suppression and delivery checks"
+                title="Queues email preparation, then applies activation, provider configuration, recipient validation, suppression and daily-limit checks"
                 onClick={() => openCommunication("Email")}
               >
                 ✉ Email

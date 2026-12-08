@@ -141,7 +141,13 @@ test("transient database heartbeat failure recovers with one persisted incident 
     },
   };
   const worker = startWorker(proxy, testConfig, { pollMs: 10, heartbeatMs: 25 });
-  await new Promise((r) => setTimeout(r, 700));
+  // Wait for recovery itself rather than a short wall-clock sleep: parallel
+  // PGlite startup can delay registration and heartbeats on small machines.
+  const deadline = Date.now() + 10000;
+  while (Date.now() < deadline) {
+    if ((await db.query("SELECT count(*)::int AS n FROM worker_incidents WHERE recovered_at IS NOT NULL")).rows[0].n === 1) break;
+    await new Promise((r) => setTimeout(r, 50));
+  }
   await worker.stop();
   assert.equal(failed, true);
   assert.equal(

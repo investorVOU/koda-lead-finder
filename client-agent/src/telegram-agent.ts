@@ -316,7 +316,7 @@ export async function telegramCommand(db: Database, c: Config, raw: unknown) {
     );
     await telegram(
       c,
-      `Queued discovery: ${target.data.industry}, ${target.data.city}, ${target.data.country}. Public contact extraction and validation follow automatically; this does not grant outreach consent.`,
+      `Queued discovery: ${target.data.industry}, ${target.data.city}, ${target.data.country}. Public contact extraction and validation follow automatically.`,
     );
     return;
   }

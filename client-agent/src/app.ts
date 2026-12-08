@@ -404,19 +404,13 @@ export async function buildApp(
     const messages = (
       await db.query("SELECT * FROM messages WHERE business_id=$1 ORDER BY created_at", [id])
     ).rows.map((m) => ({ ...m, body: unseal(m.body, c.ENCRYPTION_KEY) }));
-    const consents = (
-      await db.query(
-        "SELECT cn.* FROM consent cn JOIN contacts ct ON cn.contact_id=ct.id WHERE ct.business_id=$1 ORDER BY recorded_at DESC",
-        [id],
-      )
-    ).rows;
     const followups = (
       await db.query("SELECT * FROM followups WHERE business_id=$1 ORDER BY due_at", [id])
     ).rows;
     const proposals = (
       await db.query("SELECT * FROM proposals WHERE business_id=$1 ORDER BY created_at DESC", [id])
     ).rows;
-    return { ...lead, messages, consents, followups, proposals };
+    return { ...lead, messages, followups, proposals };
   });
   app.patch("/api/leads/:id", async (req, reply) => {
     const id = uuid.parse((req.params as any).id);

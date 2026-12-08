@@ -15,8 +15,8 @@ before(async () => { db = await testDb(); });
 after(async () => { await db.close(); });
 beforeEach(async () => { await reset(db); });
 
-test("contact listing batches eligibility queries while preserving revocation and suppression", async () => {
-  const s = settingsSchema.parse({ countryPolicies: { "United States": { enabled: true, basis: "explicit_opt_in", reviewNote: "Fixture reviewed country policy" } } });
+test("contact listing batches suppression checks without querying consent", async () => {
+  const s = settingsSchema.parse({});
   await db.query("UPDATE settings SET value=$1", [JSON.stringify(s)]);
   const { id } = await ingest(db, { ...fixtureLead, contacts: [] });
   const ids: string[] = [];
@@ -24,16 +24,14 @@ test("contact listing batches eligibility queries while preserving revocation an
     const row = (await db.query("INSERT INTO contacts(business_id,channel,address,source_url,public_business,validation,validated_at) VALUES($1,'email',$2,$3,true,$4,now()) RETURNING id", [id,`info${i}@fixture.example`,fixtureLead.sourceUrl,JSON.stringify({ syntax:true,domainValid:true,mxStatus:"mx_present" })])).rows[0];
     ids.push(row.id);
   }
-  await db.query("INSERT INTO consent(contact_id,basis,evidence,evidence_url) SELECT id,'explicit_opt_in','Fixture consent evidence',source_url FROM contacts");
-  await db.query("INSERT INTO consent(contact_id,basis,evidence,evidence_url,recorded_at) VALUES($1,'revoked','Fixture opt-out',$2,now()+interval '1 second')",[ids[0],fixtureLead.sourceUrl]);
   await db.query("INSERT INTO suppressions(address_hash,reason) VALUES($1,'Fixture suppression')",[addressHash("info1@fixture.example",testConfig.ENCRYPTION_KEY)]);
   let queries=0;
-  const measured: Database = {...db,query:async(sql,args)=>{queries++;return db.query(sql,args);}};
+  const measured: Database = {...db,query:async(sql,args)=>{assert.ok(!/\bconsent\b/i.test(sql));queries++;return db.query(sql,args);}};
   const rows=await contactRows(measured,testConfig,{channel:"email"});
   assert.equal(rows.length,20);
-  assert.equal(rows.filter(r=>r.eligibility==="eligible").length,18);
+  assert.equal(rows.filter(r=>r.eligibility==="eligible").length,19);
   assert.ok(queries<=4,`Expected bounded queries, got ${queries}`);
-  assert.match(rows.find(r=>r.id===ids[0])!.eligibilityReason,/No current documented/);
+  assert.equal(rows.find(r=>r.id===ids[0])!.eligibility,"eligible");
   assert.match(rows.find(r=>r.id===ids[1])!.eligibilityReason,/suppressed/);
 });
 

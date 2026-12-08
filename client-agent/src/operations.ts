@@ -5,6 +5,7 @@ import { runtimeConfig } from "./runtime-config.js";
 import { activationCheck } from "./supervisor.js";
 import { providerStatus } from "./providers.js";
 import { enqueue } from "./queue.js";
+import { senderIdentity } from "./email-identity.js";
 
 export async function operatingState(db: Database, base: Config) {
   const s = await settings(db);
@@ -77,12 +78,9 @@ export async function setOperation(db: Database, base: Config, input: unknown) {
         { ...db, query: tx.query.bind(tx) },
         { ...c, OUTBOUND_ENABLED: "true", DRY_RUN: "false" },
       );
-      if (
-        !providerStatus(c, s)[s.emailProvider] ||
-        !c.integrations.EMAIL_FROM ||
-        !c.integrations.EMAIL_REPLY_TO
-      )
-        errors.push("Configure the active email provider, From and monitored Reply-To");
+      if (!providerStatus(c, s)[s.emailProvider]) errors.push("Configure the active email provider");
+      try { senderIdentity(c, s.emailProvider); }
+      catch { errors.push("Configure valid From and Reply-To email addresses"); }
       if (errors.length) throw Object.assign(new Error(errors.join("; ")), { statusCode: 400 });
       s.mode = "autonomous";
       s.activated = true;

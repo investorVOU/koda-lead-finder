@@ -4,7 +4,7 @@ import { Resend } from "resend";
 import type { Config, Settings } from "./config.js";
 import { apiJson } from "./network.js";
 import { DeferredJob } from "./ai.js";
-import { senderIdentity, checkProviderSender } from "./email-identity.js";
+import { senderIdentity } from "./email-identity.js";
 
 export type Envelope = {
   id: string;
@@ -40,12 +40,7 @@ export function providerStatus(c: Config, s: Settings) {
     smtp: !!(e.SMTP_HOST && e.SMTP_USER && e.SMTP_PASSWORD),
     brevo: !!e.BREVO_API_KEY,
     searxng: !!e.SEARXNG_URL,
-    whatsapp: !!(
-      e.WHATSAPP_ACCESS_TOKEN &&
-      e.WHATSAPP_PHONE_NUMBER_ID &&
-      e.META_APP_SECRET &&
-      e.WHATSAPP_VERIFY_TOKEN
-    ),
+    whatsapp: !!(e.WHATSAPP_ACCESS_TOKEN && e.WHATSAPP_PHONE_NUMBER_ID),
     telegram: !!(
       e.TELEGRAM_BOT_TOKEN &&
       e.TELEGRAM_CHAT_ID &&
@@ -110,7 +105,7 @@ export async function sendEmail(c: Config, s: Settings, m: Envelope): Promise<Re
   }
   if (s.emailProvider === "gmail") {
     let access: string;
-    try { access = await gmailToken(c); await checkProviderSender(c, "gmail", access); } catch { throw new SubmissionError(false); }
+    try { access = await gmailToken(c); } catch { throw new SubmissionError(false); }
     const compiled = new MailComposer({from,to:header(m.to),cc:m.cc,bcc:m.bcc,replyTo,subject:m.subject,text:m.text,headers,attachments:m.attachments?.map(a=>({filename:a.name,content:Buffer.from(a.content,"base64"),contentType:a.type}))}).compile();
     compiled.keepBcc = true;
     const raw = await compiled.build();
@@ -129,7 +124,6 @@ export async function sendEmail(c: Config, s: Settings, m: Envelope): Promise<Re
     }
   }
   if (s.emailProvider === "brevo") {
-    try { await checkProviderSender(c,"brevo"); } catch { throw new SubmissionError(false); }
     const match = from.match(/^(.*?)\s*<([^>]+)>$/);
     const sender = { name: match?.[1] || "Developer", email: match?.[2] || from };
     try {

@@ -146,19 +146,6 @@ const policyCountries = [
 ];
 
 const recommendedPolicies = {
-  countryPolicies: Object.fromEntries(policyCountries.map((country) => [country, {
-    enabled: true,
-    basis: "reviewed_business_contact",
-    reviewNote: "Operator-reviewed public business-contact jurisdiction policy; verify consent and provider requirements before outbound.",
-  }])),
-  timezones: {
-    Nigeria: "Africa/Lagos",
-    "United States": "America/New_York",
-    "United Kingdom": "Europe/London",
-    Canada: "America/Toronto",
-    "United Arab Emirates": "Asia/Dubai",
-    "South Africa": "Africa/Johannesburg",
-  },
   strategies: policyCountries.map((country) => ({
     id: country.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/-$/, ""),
     name: country,
@@ -437,7 +424,7 @@ function App() {
           <LeadDetail key={detail.id} lead={detail} state={state} act={act} initialTab={selectedTab} close={() => {setSelected(null);setSelectedTab("Research");}} />
         ) : (
           <>
-            {page === "Mail" && <BusinessMail/>}
+            {page === "Mail" && <MailPage state={state}/>}
             {page === "WhatsApp" && <CommunicationWorkspace key="whatsapp" channel="whatsapp" state={state}/>}
             {page === "Outreach Center" && <OutreachCenter state={state}/>}
             {page === "Overview" && (
@@ -737,12 +724,17 @@ function App() {
               </>
             )}
             {page === "Sales Pipeline" && (
-              <div className="kanban">
+              <section className="pipeline-workspace">
+              <div className="pipeline-heading">
+                <div><p className="eyebrow">FROM FIRST DISCOVERY TO CLIENT</p><h2>Keep every opportunity moving.</h2><p className="muted">Open a business to review research, continue a conversation, or update its stage.</p></div>
+                <div className="pipeline-summary"><strong>{leads.length}</strong><span>loaded businesses</span></div>
+              </div>
+              <p className="pipeline-scroll-hint">Scroll across to see every stage <span aria-hidden="true">→</span></p>
+              <div className="kanban" role="region" aria-label="Sales pipeline stages" tabIndex={0}>
                 {state.stages.map((s: string) => (
-                  <section className="column" key={s}>
-                    <h3>
-                      {s} <Badge>{leads.filter((l) => l.stage === s).length}</Badge>
-                    </h3>
+                  <section className="column" data-stage={s} key={s} aria-label={`${s} stage`}>
+                    <div className="pipeline-column-heading"><h3><span className="pipeline-stage-dot" aria-hidden="true"/>{s}</h3><span className="pipeline-stage-count">{leads.filter((l) => l.stage === s).length}</span></div>
+                    <div className="pipeline-stage-content">
                     {leads
                       .filter((l) => l.stage === s)
                       .map((l) => (
@@ -750,17 +742,18 @@ function App() {
                           className="kanban-card"
                           key={l.id}
                         >
-                          <button className="text business-link" onClick={()=>{setSelectedTab("Research");setSelected(l.id);}}><strong>{l.name}</strong></button>
-                          <small>
-                            {l.country} · {l.score}
-                          </small>
-                          <p>{l.opportunity?.service}</p>
-                          <div className="toolbar"><button className="whatsapp-button" onClick={()=>{setSelectedTab("WhatsApp manual");setSelected(l.id);}}>WhatsApp</button><button className="email-button" onClick={()=>{setSelectedTab("Email");setSelected(l.id);}}>✉ Email</button><button onClick={()=>{setSelectedTab("Communication progress");setSelected(l.id);}}>Communication progress</button></div>
+                          <button className="text business-link pipeline-business" onClick={()=>{setSelectedTab("Research");setSelected(l.id);}}><strong>{l.name}</strong><span aria-hidden="true">↗</span></button>
+                          <div className="pipeline-card-meta"><small>{l.country}</small><span className={`pipeline-score ${l.score>=state.settings.minScore?"qualified":""}`}>Score {l.score}</span></div>
+                          {(l.opportunity?.service||l.industry)&&<p className="pipeline-service">{l.opportunity?.service||l.industry}</p>}
+                          <div className="toolbar pipeline-actions"><button className="whatsapp-button" onClick={()=>{setSelectedTab("WhatsApp manual");setSelected(l.id);}}>WhatsApp</button><button className="email-button" onClick={()=>{setSelectedTab("Email");setSelected(l.id);}}>✉ Email</button><button className="pipeline-progress" onClick={()=>{setSelectedTab("Communication progress");setSelected(l.id);}}>Communication progress <span aria-hidden="true">→</span></button></div>
                         </section>
                       ))}
+                    {!leads.some(l=>l.stage===s)&&<div className="pipeline-empty"><span aria-hidden="true">○</span><p>No businesses in this stage.</p></div>}
+                    </div>
                   </section>
                 ))}
               </div>
+              </section>
             )}
             {page === "Agent Activity" && <Activity act={act} />}
             {page === "Settings" && <Settings state={state} act={act} />}
@@ -940,10 +933,9 @@ function EmailFinder({
         <button
           onClick={() =>
             act(
-              () =>
-                api("/leads/send-mail", "POST", {
-                  ids: [...new Set((selected.size ? rows.filter((r) => selected.has(r.id)) : rows).map((r) => r.business_id))],
-                }),
+              () => api("/leads/send-mail", "POST", {
+                ids: [...new Set((selected.size ? rows.filter((r) => selected.has(r.id)) : rows).map((r) => r.business_id))],
+              }),
               selected.size
                 ? "Mail preparation queued for selected businesses"
                 : "Mail preparation queued for all filtered businesses",
@@ -1003,7 +995,7 @@ function EmailFinder({
           <h3>Import public business contacts</h3>
           <p className="muted">
             Required columns: business, email, country, sourceUrl. Optional: website, city,
-            industry, publicBusiness. Imports never grant consent. Up to 1,000 rows per import.
+            industry, publicBusiness. Up to 1,000 rows per import.
           </p>
           <select
             aria-label="Import format"
@@ -1161,13 +1153,13 @@ function EmailFinder({
           <Empty
             text={
               scope === "eligible"
-                ? "No contacts currently meet the documented consent, domain and provider requirements."
+                ? "No matching contacts currently pass recipient validation and suppression checks."
                 : "No matching public business emails yet. Start discovery, research existing leads, or import a contact list."
             }
           />
         )}
         <p className="muted">
-          Syntax and MX checks do not establish mailbox existence or consent. Research contacts are
+          Syntax and MX checks do not establish mailbox existence. Research contacts are
           kept separate from contacts eligible for communication. Exports are capped at 10,000
           matching contacts.
         </p>
@@ -1262,9 +1254,13 @@ function NewLead({ act }: { act: any }) {
     </>
   );
 }
+function MailPage({state}:{state:any}) {
+  const [view,setView]=useState("mailbox");
+  return <><div className="tabs" aria-label="Email views"><button className={view==="mailbox"?"active":""} onClick={()=>setView("mailbox")}>Mailbox</button><button className={view==="businesses"?"active":""} onClick={()=>setView("businesses")}>Business outreach</button></div>{view==="mailbox"?<CommunicationWorkspace channel="email" state={state}/>:<BusinessMail/>}</>;
+}
 function OutreachCenter({state}:{state:any}) {
   const [channel,setChannel]=useState<"email"|"whatsapp">("email");
-  return <><section className="intro"><div><p className="eyebrow">COMMUNICATION</p><h2>Research, review, communicate.</h2><p>Manual Compose opens your mail app or WhatsApp after eligibility checks. Review & Send submits your edited message through your provider. Autonomous delivery continues through the existing worker and follow-up system.</p><p>Agent mode: {state.settings.mode} · {state.settings.paused?"Paused":"Running"}. Consent, suppression, jurisdiction, live-operation and provider rules remain in force.</p></div></section><div className="tabs"><button className={channel==="email"?"active":""} onClick={()=>setChannel("email")}>Email outreach</button><button className={channel==="whatsapp"?"active":""} onClick={()=>setChannel("whatsapp")}>WhatsApp outreach</button></div><CommunicationWorkspace key={channel} channel={channel} state={state}/></>;
+  return <><section className="intro"><div><p className="eyebrow">COMMUNICATION</p><h2>Research, review, communicate.</h2><p>Manual Compose opens your mail app or WhatsApp after recipient checks. Review & Send submits your edited message through your provider. Autonomous delivery continues through the existing worker and follow-up system.</p><p>Agent mode: {state.settings.mode} · {state.settings.paused?"Paused":"Running"}. Live-operation, suppression, recipient validation, provider configuration and daily limits apply.</p></div></section><div className="tabs"><button className={channel==="email"?"active":""} onClick={()=>setChannel("email")}>Email outreach</button><button className={channel==="whatsapp"?"active":""} onClick={()=>setChannel("whatsapp")}>WhatsApp outreach</button></div><CommunicationWorkspace key={channel} channel={channel} state={state}/></>;
 }
 function LeadDetail({
   lead,
@@ -1282,29 +1278,17 @@ function LeadDetail({
   const [tab, setTab] = useState(initialTab);
   useEffect(()=>setTab(initialTab),[initialTab,lead.id]);
   const [notes, setNotes] = useState(lead.notes);
-  const [timezone, setTimezone] = useState(lead.timezone ?? "");
   const replyDraft=useFormDraft(`reply:${lead.id}`,{body:""});
   const reply=replyDraft.value.body;
   const setReply=(body:string)=>replyDraft.set({body});
   const [contact, setContact] = useState(
     lead.contacts.find((c: any) => ["email", "whatsapp"].includes(c.channel))?.id ?? "",
   );
-  const suggestedEvidence=lead.signals?.find((signal:any)=>signal.review_status!=="rejected"&&["service_request","inbound_inquiry"].includes(signal.kind));
-  const savedConsent=lead.consents?.find((record:any)=>record.contact_id===contact);
-  const evidenceDraft=useFormDraft(`evidence:${lead.id}`,{
-    basis: savedConsent?.basis??"reviewed_business_contact",
-    evidence: savedConsent?.evidence??suggestedEvidence?.evidence??"",
-    evidenceUrl: savedConsent?.evidence_url??suggestedEvidence?.source_url??"",
-    expiresAt: savedConsent?.expires_at??"",
-  });
-  const {value:consent,set:setConsent}=evidenceDraft;
-  useEffect(()=>{
-    if(evidenceDraft.loaded&&suggestedEvidence&&!consent.evidence&&!consent.evidenceUrl)setConsent({...consent,basis:"reviewed_business_contact",evidence:suggestedEvidence.evidence,evidenceUrl:suggestedEvidence.source_url});
-  },[evidenceDraft.loaded,suggestedEvidence?.id]);
   const [amount, setAmount] = useState("");
   const [currency, setCurrency] = useState("USD");
   const [reference, setReference] = useState("");
   const [meeting, setMeeting] = useState("");
+
   const update = (value: any) =>
     act(() => api(`/leads/${lead.id}`, "PATCH", value), "Business updated");
   return (
@@ -1344,7 +1328,7 @@ function LeadDetail({
         {[
           "Research",
           "Pricing & scope",
-          "Contacts & eligibility",
+          "Contacts",
           "WhatsApp manual",
           "Email",
           "Communication progress",
@@ -1427,101 +1411,16 @@ function LeadDetail({
           </section>
         </>
       )}
-      {tab === "Contacts & eligibility" && (
+      {tab === "Contacts" && (
         <>
-        <EvidenceReview lead={lead} act={act} onUse={signal=>setConsent({...consent,basis:"reviewed_business_contact",evidence:signal.evidence,evidenceUrl:signal.source_url})}/>
+        <EvidenceReview lead={lead} act={act}/>
         <section className="panel">
-          <h3>Public contacts & evidence</h3>
-          {lead.contacts.map((c: any) => (
-            <div className="finding" key={c.id}>
-              <strong>
-                {c.channel}: {c.address}
-              </strong>
-              <a href={c.source_url} target="_blank" rel="noreferrer">
-                Public source ↗
-              </a>
-              <small>
-                {c.validation?.mxStatus ?? "DNS unchecked"} · Public listing does not grant consent
-              </small>
-              {lead.consents
-                .filter((x: any) => x.contact_id === c.id)
-                .map((x: any) => (
-                  <p key={x.id}>
-                    {x.basis} · {x.evidence} · {stamp(x.recorded_at)} <a href={x.evidence_url} target="_blank" rel="noreferrer">Evidence source</a>
-                  </p>
-                ))}
-            </div>
-          ))}
-          <Field label="Recipient">
-            <select value={contact} onChange={(e) => setContact(e.target.value)}>
-              {lead.contacts
-                .filter((c: any) => ["email", "whatsapp"].includes(c.channel))
-                .map((c: any) => (
-                  <option value={c.id} key={c.id}>
-                    {c.channel}: {c.address}
-                  </option>
-                ))}
-            </select>
-          </Field>
-          <Field label="Recipient IANA timezone">
-            <input
-              placeholder="e.g. America/New_York or Africa/Lagos"
-              value={timezone}
-              onChange={(e) => setTimezone(e.target.value)}
-            />
-            <button onClick={() => update({ timezone })}>Save timezone</button>
-          </Field>
-          <h3>Record genuine communication eligibility</h3>
-          <SaveIndicator form={evidenceDraft}/>
-          {!evidenceDraft.loaded&&<p role="status">{evidenceDraft.error||"Loading saved evidence form…"}</p>}
-          <fieldset disabled={!evidenceDraft.loaded} hidden={!evidenceDraft.loaded}>
-          <p className="muted">
-            Use evidence you actually hold. Resend and Brevo require opt-in; finding an address or a
-            valid MX record is insufficient.
-          </p>
-          <Field label="Basis">
-            <select
-              value={consent.basis}
-              onChange={(e) => setConsent({ ...consent, basis: e.target.value })}
-            >
-              <option value="explicit_opt_in">Explicit opt-in</option>
-              <option value="reviewed_business_contact">
-                Reviewed business contact (permitted provider only)
-              </option>
-              <option value="revoked">Revoked / opt-out</option>
-            </select>
-          </Field>
-          <Field label="Evidence">
-            <textarea
-              value={consent.evidence}
-              onChange={(e) => setConsent({ ...consent, evidence: e.target.value })}
-            />
-          </Field>
-          <Field label="Evidence URL">
-            <input
-              type="url"
-              value={consent.evidenceUrl}
-              onChange={(e) => setConsent({ ...consent, evidenceUrl: e.target.value })}
-            />
-          </Field>
-          <button
-            className="primary"
-            disabled={!contact||!evidenceDraft.loaded}
-            onClick={() =>
-              act(
-                () =>
-                  api("/consent", "POST", {
-                    contactId: contact,
-                    ...consent,
-                    expiresAt: consent.expiresAt || null,
-                  }),
-                "Eligibility evidence recorded",
-              )
-            }
-          >
-            Record evidence
-          </button>
-          </fieldset>
+          <h3>Public contacts</h3>
+          {lead.contacts.map((c:any)=><div className="finding" key={c.id}>
+            <strong>{c.channel}: {c.address}</strong>
+            <a href={c.source_url} target="_blank" rel="noreferrer">Public source</a>
+            <small>{c.validation?.mxStatus ?? "DNS unchecked"} · DNS/MX does not verify mailbox existence.</small>
+          </div>)}
         </section>
         </>
       )}
@@ -1591,7 +1490,7 @@ function LeadDetail({
               onChange={(e) => setReply(e.target.value)}
             />
             <p className="muted">
-              Manual messages use the same consent, suppression and channel checks. Release human
+              Manual messages use recipient validation and suppression checks. Release human
               takeover before sending.
             </p>
             <button
@@ -1999,11 +1898,6 @@ function Settings({ state, act }: { state: any; act: any }) {
               onBlur={(e) => setS({ ...s, followupDays: list(e.target.value).map(Number) })}
             />
           </Field>
-          <JsonEditor
-            label="Local business hours · start, end and weekday numbers"
-            value={s.businessHours}
-            onChange={(v) => setS({ ...s, businessHours: v })}
-          />
           <button
             className="primary"
             onClick={() => act(settingsForm.save, "Operating settings saved")}
@@ -2039,14 +1933,8 @@ function Settings({ state, act }: { state: any; act: any }) {
           </select>
         </Field>
         {[
-          ["senderVerified", "Sending domain authenticated (SPF, DKIM, DMARC reviewed)"],
-          ["monitoredMailbox", "Reply-To points to a real monitored mailbox"],
           ["emailPaused", "Pause email"],
           ["whatsappPaused", "Pause WhatsApp"],
-          [
-            "providerAllowsBusinessOutreach",
-            "Selected SMTP provider explicitly permits reviewed business outreach",
-          ],
         ].map(([key, label]) => (
           <label className="check" key={key}>
             <input
@@ -2057,16 +1945,6 @@ function Settings({ state, act }: { state: any; act: any }) {
             {label}
           </label>
         ))}
-        <Field label="Provider policy URL · required for reviewed business outreach">
-          <input
-            value={s.providerPolicyUrl}
-            onChange={(e) => setS({ ...s, providerPolicyUrl: e.target.value })}
-          />
-        </Field>
-        <p className="muted">
-          Resend, Brevo and this Gmail adapter require recorded opt-in. Changing providers never
-          overrides suppression or recipient preferences.
-        </p>
         <button
           className="primary"
           onClick={() => act(settingsForm.save, "Channel settings saved")}
@@ -2075,7 +1953,7 @@ function Settings({ state, act }: { state: any; act: any }) {
         </button>
       </section>
       <section className="panel">
-        <h3>Email Finder sources</h3>
+        <h3>Discovery settings</h3>
         <Field label="Keywords · comma separated">
           <input
             defaultValue={s.finder.keywords.join(", ")}
@@ -2084,6 +1962,7 @@ function Settings({ state, act }: { state: any; act: any }) {
         </Field>
         <Field label="Services to search · comma separated">
           <input
+
             defaultValue={s.finder.services.join(", ")}
             onBlur={(e) => setS({ ...s, finder: { ...s.finder, services: list(e.target.value) } })}
           />
@@ -2124,56 +2003,8 @@ function Settings({ state, act }: { state: any; act: any }) {
         </button>
       </section>
       <section className="panel">
-        <h3>Jurisdiction & scoring policies</h3>
-        <p className="muted">
-          No country is enabled by default. Record a reviewed basis and policy note for each
-          jurisdiction. Public contact information alone is insufficient.
-        </p>
-        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 12 }}>
-          <button
-            type="button"
-            className="secondary"
-            onClick={() => setS((current: any) => ({
-              ...current,
-              countryPolicies: structuredClone(recommendedPolicies.countryPolicies),
-              timezones: structuredClone(recommendedPolicies.timezones),
-              strategies: structuredClone(recommendedPolicies.strategies),
-              weights: structuredClone(recommendedPolicies.weights),
-            }))}
-          >
-            Load recommended defaults
-          </button>
-          <button
-            type="button"
-            className="secondary"
-            onClick={() => setS((current: any) => {
-              const countryPolicies = Object.fromEntries(policyCountries.map((country) => [country, {
-                enabled: true,
-                basis: current.countryPolicies?.[country]?.basis ?? "reviewed_business_contact",
-                reviewNote: current.countryPolicies?.[country]?.reviewNote?.length >= 10
-                  ? current.countryPolicies[country].reviewNote
-                  : `Operator review required for ${country}; consent evidence and provider rules must be verified.`,
-              }]));
-              return {
-                ...current,
-                countries: [...new Set([...(current.countries ?? []), ...policyCountries])],
-                countryPolicies: { ...(current.countryPolicies ?? {}), ...countryPolicies },
-              };
-            })}
-          >
-            Enable all countries
-          </button>
-        </div>
-        <JsonEditor
-          label="Country policies · country name → enabled, basis, reviewNote"
-          value={s.countryPolicies}
-          onChange={(v) => setS({ ...s, countryPolicies: v })}
-        />
-        <JsonEditor
-          label="Recipient timezones · country or City, Country → IANA zone"
-          value={s.timezones}
-          onChange={(v) => setS({ ...s, timezones: v })}
-        />
+        <h3>Discovery strategies & scoring</h3>
+        <button onClick={()=>setS((current:any)=>({...current,strategies:structuredClone(recommendedPolicies.strategies),weights:structuredClone(recommendedPolicies.weights)}))}>Load recommended discovery defaults</button>
         <JsonEditor
           label="Regional discovery strategies - independent limits, targets, services and currencies"
           value={s.strategies}
@@ -2194,7 +2025,7 @@ function Settings({ state, act }: { state: any; act: any }) {
       <section className="panel activation">
         <h3>Activate real autonomous communication</h3>
         <p>
-          Complete your profile, sending domain, monitored mailbox and country policies first.
+          Configure your email provider and valid sender identity first.
           Confirm live operation with the controls above. Autonomous mode sends eligible messages
           without individual draft approval.
         </p>

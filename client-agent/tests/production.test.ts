@@ -62,7 +62,7 @@ test("research and dry run persist independently of env flags; live requires exp
   await setOperation(db, testConfig, { action: "dry-run" });
   state = await operatingState(db, testConfig); assert.equal(state.mode, "autonomous"); assert.equal(state.dryRun, true);
   await assert.rejects(() => setOperation(db, testConfig, { action: "live" }), /Type ENABLE/);
-  await assert.rejects(() => setOperation(db, testConfig, { action: "live", confirmation: "ENABLE LIVE OUTBOUND" }), /Complete developer/);
+  await assert.rejects(() => setOperation(db, testConfig, { action: "live", confirmation: "ENABLE LIVE OUTBOUND" }), /Configure the active email provider/);
   await db.query("UPDATE profile SET value=$1", [JSON.stringify(fixtureProfile)]);
   const s = await settings(db); s.senderVerified = true; s.monitoredMailbox = true; s.countryPolicies = { Nigeria: { enabled: true, basis: "explicit_opt_in", reviewNote: "Owner-reviewed Nigerian opt-in policy" } };
   await db.query("UPDATE settings SET value=$1", [JSON.stringify(s)]);
@@ -103,7 +103,9 @@ test("contact persistence deduplicates, keeps exact provenance and queues DNS wi
   assert.equal((await db.query("SELECT count(*)::int AS n FROM contacts")).rows[0].n, 2);
   assert.equal((await db.query("SELECT count(*)::int AS n FROM contact_evidence")).rows[0].n, 2);
   assert.equal((await db.query("SELECT count(*)::int AS n FROM consent")).rows[0].n, 0);
-  const rows = await contactRows(db, testConfig, { channel: "all" }); assert.equal(rows.length, 2); assert.ok(rows.every((r) => r.eligibility === "research_only"));
+  const rows = await contactRows(db, testConfig, { channel: "all" }); assert.equal(rows.length, 2);
+  assert.equal(rows.find(r=>r.channel==="email")?.eligibility,"research_only"); // DNS validation is still pending.
+  assert.equal(rows.find(r=>r.channel==="whatsapp")?.eligibility,"eligible");
   assert.ok((await db.query("SELECT kind FROM jobs")).rows.some((r) => r.kind === "validate-email"));
 });
 test("irrelevant search results are rejected and directories are not misidentified as companies", () => {

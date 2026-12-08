@@ -38,13 +38,13 @@ test("legacy encrypted sender fields resolve in their own provider without rewri
 });
 test("sender syntax rejects header injection, multiple addresses and display names in Reply-To",()=>{
  assert.equal(mailbox("Owner <OWNER@example.org>",true),"owner@example.org");
- for(const value of ["a@example.org,b@example.org","owner@example.org\r\nBcc: evil@example.org","Owner <owner@example.org>"])assert.throws(()=>mailbox(value));
+ for(const value of ["a@example.org,b@example.org","owner@example.org\r\nBcc: evil@example.org","Owner <owner@example.org>","owner@localhost","a..b@example.org"])assert.throws(()=>mailbox(value));
 });
-test("Gmail validates account or accepted Send As alias, not an arbitrary From",async()=>{
- const original=globalThis.fetch;let accepted=true;
- globalThis.fetch=async url=>new Response(JSON.stringify(String(url).endsWith('/profile')?{emailAddress:"owner@gmail.com"}:{sendAs:[{sendAsEmail:"alias@example.org",verificationStatus:accepted?"accepted":"pending"}]}));
+test("Gmail connection authenticates the account without a sender-domain gate",async()=>{
+ const original=globalThis.fetch;let calls=0;
+ globalThis.fetch=async()=>{calls++;return new Response(JSON.stringify({emailAddress:"owner@gmail.com"}));};
  const c={...base,integrations:{GMAIL_FROM:"alias@example.org",GMAIL_REPLY_TO:"owner@gmail.com"}};
- try{await checkProviderSender(c,"gmail","fixture-access");accepted=false;await assert.rejects(checkProviderSender(c,"gmail","fixture-access"),/accepted Send As alias/);}finally{globalThis.fetch=original;}
+ try{assert.match((await checkProviderSender(c,"gmail","fixture-access")).detail,/connection verified/);assert.equal(calls,1);}finally{globalThis.fetch=original;}
 });
 test("Resend send-only connection checks do not break existing authorized submissions",async()=>{
  const original=globalThis.fetch;globalThis.fetch=async()=>new Response('{}',{status:403});

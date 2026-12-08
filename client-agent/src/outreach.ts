@@ -247,7 +247,8 @@ export async function deliver(
       );
       return;
     }
-    if (!(await reserve(tx, "outreach", 1, s.dailyOutreach))) {
+    const recipientCount = 1 + (m.cc?.length ?? 0) + (m.bcc?.length ?? 0);
+    if (!(await reserve(tx, "outreach", recipientCount, s.dailyOutreach))) {
       await tx.query(
         "UPDATE messages SET blocked_reason='Daily sending limit reached' WHERE id=$1",
         [m.id],
@@ -255,7 +256,7 @@ export async function deliver(
       return;
     }
     const region = leadStrategy(s, lead);
-    if (region && !(await reserve(tx, `outreach:strategy:${region.id}`, 1, region.dailyOutreach))) {
+    if (region && !(await reserve(tx, `outreach:strategy:${region.id}`, recipientCount, region.dailyOutreach))) {
       await tx.query(
         "UPDATE messages SET blocked_reason='Regional sending limit reached' WHERE id=$1",
         [m.id],
